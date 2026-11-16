@@ -202,7 +202,7 @@ struct Presenter {
                 if (!view.tabs && browsers.empty())
                     PostMessageW(pane.parent, WM_CLOSE, 0, 0);
                 else if (!view.tabs) {
-                    if (!browserEditor) pane.address->field.IsReadOnly(true);
+                    if (!browserEditor) pane.address->startupLocked = true;
                     Refresh(false);
                 } else
                     Refresh(selected);
@@ -341,6 +341,7 @@ struct Presenter {
         pane.startupObserve = {};
         pane.startupAddressApply = {};
         pane.address->field.IsReadOnly(false);
+        pane.address->startupLocked = false;
         pane.address->field.IsEnabled(true);
         pane.address->toolbarRoot.IsHitTestVisible(true);
         pane.address->startupEdit = {};
@@ -519,6 +520,7 @@ struct Presenter {
             pane.address->startupSubmit = {};
             pane.address->startupShortcut = {};
             pane.address->field.IsReadOnly(false);
+            pane.address->startupLocked = false;
             SetBrowserEditor(true);
             // Local focus never started a Firefox query. Admit the ordinary
             // focus request now so Enter works even without another text edit.
@@ -551,6 +553,7 @@ struct Presenter {
             pane.address->startupSubmit = {};
             pane.address->startupShortcut = {};
             pane.address->field.IsReadOnly(false);
+            pane.address->startupLocked = false;
             SetBrowserEditor(true);
             if (pane.address->EditorOwned()) pane.address->Action(L"focus");
             Feedback(SHELL_STATUS_OK);
@@ -646,6 +649,7 @@ struct Presenter {
         return result == SHELL_STATUS_OK;
     }
     void Refresh(bool editor) {
+        NativeWindowHost::FocusTrace("presenter-refresh", editor);
         Require(Run(0));
         applying = true;
         Reset reset{applying};
@@ -670,7 +674,14 @@ struct Presenter {
             pane.address->navigation->StartupLayout(toolbarPreview);
             editor = true;
         }
-        if (!switching) pane.address->field.IsReadOnly(!view.selected && !browserEditor);
+        // Between retiring a draft and Firefox's matching publication nothing
+        // owns the text. Lock edits without IsReadOnly, which would drop the
+        // focused editor's visuals for that moment. An explicit editor switch
+        // keeps its read-only, disabled field until the switch completes.
+        if (!switching) {
+            if (pane.address->field.IsReadOnly()) pane.address->field.IsReadOnly(false);
+            pane.address->startupLocked = !view.selected && !browserEditor;
+        }
         std::vector<WinUITab> tabs;
         std::vector<ShellStartupRow> rows(SHELL_STARTUP_ROW_CAPACITY);
         uint32_t count{};
