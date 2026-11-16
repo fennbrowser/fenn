@@ -617,6 +617,11 @@ struct NativeAddress {
             value.SetNamedValue(L"end", JValue::CreateNumberValue(field.SelectionStart() + field.SelectionLength()));
             Stage(value, NativeShellCore::TextSelection);
         });
+        field.BeforeTextChanging(
+            [this, alive = std::weak_ptr<int>(lifetime)](
+                auto const&, Microsoft::UI::Xaml::Controls::TextBoxBeforeTextChangingEventArgs const& e) {
+                if (!alive.expired() && startupLocked && !syncing) e.Cancel(true);
+            });
         field.TextCompositionStarted([this, alive = std::weak_ptr<int>(lifetime)](auto const&, auto const&) {
             if (alive.expired()) return;
             composing = true;
@@ -1558,6 +1563,7 @@ struct NativeAddress {
         field.Paste([this, alive = std::weak_ptr<int>(lifetime)](auto const&, auto const& e) {
             if (alive.expired()) return;
             e.Handled(true);
+            if (startupLocked) return;
             Action(L"clipboard", 0, L"cmd_paste");
         });
         root.Margin({0, 0, 0, 0});
@@ -1614,6 +1620,9 @@ struct NativeAddress {
     }
     // A cached new-tab shortcut activated before Firefox connects.
     std::function<void(winrt::hstring const&)> startupShortcut;
+    // Refuses user edits while no startup draft or browser session owns the
+    // text. Unlike IsReadOnly, it keeps the focused editor's focus visuals.
+    bool startupLocked{};
     void PlacePopup() {
         if (!popup || !root.XamlRoot()) return;
         popup.XamlRoot(root.XamlRoot());

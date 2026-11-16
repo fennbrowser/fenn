@@ -782,6 +782,13 @@ struct ShellApp : ApplicationT<ShellApp, Markup::IXamlMetadataProvider> {
 };
 }  // namespace
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
+    // Diagnostics only: the engine starts this process without standard handles.
+    if (GetEnvironmentVariableW(L"FENN_PANE_DIAGNOSTICS", nullptr, 0)) {
+        wchar_t trace[1024]{};
+        const auto length = GetEnvironmentVariableW(L"FENN_SHELL_TRACE", trace, 1024);
+        FILE* ignored{};
+        if (length && length < 1024) _wfreopen_s(&ignored, trace, L"a", stderr);
+    }
     try {
         int count{};
         auto** arguments = CommandLineToArgvW(GetCommandLineW(), &count);
