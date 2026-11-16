@@ -18,10 +18,11 @@ function fixture(options={}) {
     {url:"javascript:alert(1)",title:"Bad"}]};
   const window={document:{documentElement:element},PrivateBrowsingUtils:{isWindowPrivate:()=>false},
     addEventListener(){},removeEventListener(){},MutationObserver:class {observe(){}disconnect(){}},
-    gDialogBox:{isOpen:false},gBrowser:{selectedBrowser:browser,browsers:[browser],selectedTab:{},
+    gDialogBox:{isOpen:false},gBrowser:{selectedBrowser:browser,browsers:[browser],selectedTab:{label:"New Tab"},getIcon:()=>options.icon||"",
       tabContainer:{addEventListener(){},removeEventListener(){}},addTabsProgressListener(){},removeTabsProgressListener(){}},
     openTrustedLinkIn:(...args)=>opened.push(args)};
   const owner={addressToolbar:{active:true},addressSession:{sessionId:"session-1"},invalidateAddress(){},
+    faviconCache:new Map(options.favicons||[]),
     localization:()=>({formatValueSync:id=>id})};
   const files=new Map(Object.entries(options.files||{})),timers=[];let uuid=0;
   const context=vm.createContext({authorizeNewTabWindow(){},ChromeUtils:{registerWindowActor(){},importESModule:()=>({AboutNewTab:about,BrowserUtils:{whereToOpenLink:e=>e.ctrlKey?"tab":"current"},NewTabPagePreloading:{removePreloadedBrowser(){}},
@@ -282,4 +283,30 @@ test("change notifications keep Gecko's markers until the next snapshot decides"
   assert.equal(f.attributes.has("winui-native-newtab"),true);
   assert.equal(f.model.snapshot().enabled,false);
   assert.equal(f.attributes.has("winui-native-newtab"),false);
+});
+
+test("the cache carries the default tab face and empty-field address for the shell",async()=>{
+  const icon={width:1,height:1,pixels:"00000000"},engine={width:1,height:1,pixels:"ffffffff"};
+  const f=fixture({io:true,icon:"chrome://branding/content/icon32.png",favicons:[["chrome://branding/content/icon32.png",icon]]});
+  const snapshot=f.model.snapshot();assert.equal(snapshot.enabled,true);
+  f.model.noteAddress({newTab:snapshot,text:"",placeholder:"Search with Engine",modes:{image:engine,buttonLabel:"Engine"}});
+  f.model.noteAddress({newTab:snapshot,text:"typed",placeholder:"ignored"});
+  f.timers.shift()();await new Promise(resolve=>setTimeout(resolve,10));
+  const presentation=JSON.parse(f.files.get("P/fenn-startup-newtab.json"));
+  const targets=JSON.parse(f.files.get("P/fenn-startup-newtab-targets.json"));
+  assert.deepEqual(presentation.tab,{title:"New Tab",image:icon});
+  assert.deepEqual(presentation.address,{placeholder:"Search with Engine",mode:{image:engine,label:"Engine"}});
+  assert.equal(JSON.stringify(presentation).includes("chrome:"),false);
+  assert.equal(targets.tabIcon,"chrome://branding/content/icon32.png");
+  // A fresh session uses that face for its claimed startup tab until Firefox decodes its own.
+  const g=fixture({io:true,files:{"P/fenn-startup-newtab.json":JSON.stringify(presentation),
+    "P/fenn-startup-newtab-targets.json":JSON.stringify(targets)}});
+  g.context.offerStartupNewTab("about:home");await new Promise(resolve=>setTimeout(resolve,10));
+  const tab={linkedBrowser:{currentURI:{spec:"about:home"}}};
+  assert.deepEqual(g.context.startupTabImage(tab,"",1),icon);
+  assert.deepEqual(g.context.startupTabImage(tab,"chrome://branding/content/icon32.png",1),icon);
+  assert.equal(g.context.startupTabImage(tab,"https://other/icon.png",1),null);
+  assert.equal(g.context.startupTabImage(tab,"",2),null);
+  tab.linkedBrowser.currentURI.spec="https://example.com/";
+  assert.equal(g.context.startupTabImage(tab,"",1),null);
 });

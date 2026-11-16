@@ -108,8 +108,7 @@ struct Presenter {
         restore = [this, add = pane.strip->add, select = pane.strip->select, close = pane.strip->close,
                    dispatch = pane.strip->dispatch, preview = pane.strip->preview,
                    drag = pane.strip->view.CanDragTabs(), reorder = pane.strip->view.CanReorderTabs(),
-                   presentation = pane.strip->presentation, layout = pane.strip->groupLayout,
-                   hasLayout = pane.strip->hasGroupLayout]() mutable {
+                   layout = pane.strip->groupLayout, hasLayout = pane.strip->hasGroupLayout]() mutable {
             pane.strip->startupPresentation = false;
             pane.strip->startupLoading.clear();
             pane.address->navigation->FinishStartupLayout();
@@ -120,7 +119,8 @@ struct Presenter {
             pane.strip->preview = preview;
             pane.strip->view.CanDragTabs(drag);
             pane.strip->view.CanReorderTabs(reorder);
-            pane.strip->presentation = std::move(presentation);
+            // Firefox's tab presentation stays as it last published it.
+            pane.strip->startupFaces.clear();
             pane.strip->groupLayout = std::move(layout);
             pane.strip->hasGroupLayout = hasLayout;
         };
@@ -213,10 +213,10 @@ struct Presenter {
         pane.strip->preview = {};
         pane.strip->view.CanDragTabs(false);
         pane.strip->view.CanReorderTabs(false);
-        // Browser IDs cannot index startup presentation metadata. Rich/grouped
-        // layouts are rejected before attachment; never reuse their badges on
-        // a different draft whose presentation ID happens to match.
-        pane.strip->presentation.clear();
+        // Browser IDs cannot index startup presentation metadata: startup rows
+        // read only startupFaces. Rich/grouped layouts are rejected before
+        // attachment; never reuse their badges on a different draft.
+        pane.strip->startupFaces.clear();
         pane.strip->groupLayout.clear();
         pane.strip->hasGroupLayout = true;
         pane.startupKey = [this](MSG const& message) { return Key(message); };
@@ -432,18 +432,38 @@ struct Presenter {
             if (Observe() && Run(7, view.selected, modifiers, id)) Refresh(false);
         };
     }
+    bool Submitted(uint64_t draft) {
+        for (uintptr_t i = 0; i < view.pending; ++i) {
+            ShellStartupView item{};
+            if (shell_core_startup_read(pane.shell.core, true, i, &item) == SHELL_STATUS_OK && item.tab == draft)
+                return true;
+        }
+        return false;
+    }
+    // A draft with nothing queued is a new tab: with the cached page offered it
+    // wears Firefox's default-page tab face instead of the pending spinner.
+    bool NewTabFace(uint64_t draft) {
+        return newTabPreview && newTabPreview.HasKey(L"startupTab") && !Submitted(draft);
+    }
+    NativeTabStrip::Presentation CachedFace() {
+        NativeTabStrip::Presentation face;
+        auto image = newTabPreview.GetNamedObject(L"startupTab").GetNamedObject(L"image");
+        face.imagePixels = image.GetNamedString(L"pixels");
+        face.imageWidth = uint32_t(image.GetNamedNumber(L"width"));
+        face.imageHeight = uint32_t(image.GetNamedNumber(L"height"));
+        return face;
+    }
+    static void KeepImage(NativeTabStrip::Presentation& face, NativeTabStrip::Presentation const& from) {
+        face.imagePixels = from.imagePixels;
+        face.imageWidth = from.imageWidth;
+        face.imageHeight = from.imageHeight;
+    }
     void PresentNewTab() {
         // No local draft is selected while a draft is being adopted or a browser
         // row is selected. Firefox's next publication decides then; hiding here
         // would expose Gecko's content area until that publication arrives.
         if (!newTabPreview || browserEditor || !view.selected) return;
-        bool show = true;
-        for (uintptr_t i = 0; show && i < view.pending; ++i) {
-            ShellStartupView item{};
-            if (shell_core_startup_read(pane.shell.core, true, i, &item) == SHELL_STATUS_OK &&
-                item.tab == view.selected)
-                show = false;
-        }
+        const bool show = !Submitted(view.selected);
         if (show == pane.address->newTab.enabled && (!show || pane.address->newTab.state == newTabPreview)) return;
         pane.address->PresentNewTab(show ? newTabPreview : NativeNewTabPage::Object());
     }
@@ -589,6 +609,9 @@ struct Presenter {
         rekey(strip.outlines);
         rekey(strip.fadedTabs);
         rekey(strip.separatorTints);
+        auto faces = strip.startupFaces;
+        rekey(faces);
+
         std::set<uint32_t> outlined;
         for (auto id : strip.outlinedTabs)
             if (browsers.contains(id)) outlined.insert(uint32_t(browsers.at(id)));
@@ -620,6 +643,15 @@ struct Presenter {
         restore = {};
         strip.groupLayout = std::move(layout);
         strip.hasGroupLayout = true;
+        // Rows now carry Firefox tab IDs: show Firefox's latest faces at once,
+        // keeping a shown icon where Firefox has not published one yet.
+        for (auto const& [id, face] : faces)
+            if (!face.imagePixels.empty()) {
+                auto& live = strip.presentation[id];
+                if (live.imagePixels.empty()) KeepImage(live, face);
+            }
+        for (auto const& [id, row] : strip.rows)
+            strip.UpdateHeader(row, id, Microsoft::UI::Xaml::Automation::AutomationProperties::GetName(row));
         pane.startupRender = {};
         pane.startupObserve = {};
         pane.startupAddressApply = {};
@@ -697,8 +729,14 @@ struct Presenter {
             const auto& row = rows[i];
             if (row.draft) {
                 nextDrafts.emplace(row.presentation, row.draft);
-                titles.push_back(labels.pending);
-                pane.strip->startupLoading.insert(row.presentation);
+                if (NewTabFace(row.draft)) {
+                    titles.push_back(newTabPreview.GetNamedObject(L"startupTab").GetNamedString(L"title"));
+                    pane.strip->startupFaces.insert_or_assign(row.presentation, CachedFace());
+                } else {
+                    titles.push_back(labels.pending);
+                    pane.strip->startupLoading.insert(row.presentation);
+                    pane.strip->startupFaces.erase(row.presentation);
+                }
             } else {
                 // Browser-owned rows require producer labels, never invented
                 // titles. Commands resolve to browser IDs; mixed editor
@@ -706,6 +744,19 @@ struct Presenter {
                 Require(bool(browserTitle));
                 titles.push_back(browserTitle(row.browser));
                 nextBrowsers.emplace(row.presentation, row.browser);
+                // Firefox's published face for this tab, keeping an icon this
+                // row already shows (a retired draft's cached one) until Firefox
+                // publishes its own: an icon never gives way to none.
+                auto face = pane.strip->startupFaces[row.presentation];
+                if (row.browser <= UINT32_MAX)
+                    if (auto live = pane.strip->presentation.find(uint32_t(row.browser));
+                        live != pane.strip->presentation.end()) {
+                        auto shown = std::move(face);
+                        face = live->second;
+                        if (face.imagePixels.empty()) KeepImage(face, shown);
+                    }
+                if (face.imagePixels.empty() && count == 1 && NewTabFace(0)) KeepImage(face, CachedFace());
+                pane.strip->startupFaces.insert_or_assign(row.presentation, std::move(face));
             }
             tabs.push_back({row.presentation, titles.back().c_str(), 1});
             if (row.selected) selected = row.presentation;

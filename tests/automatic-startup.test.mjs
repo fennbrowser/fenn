@@ -8,7 +8,7 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 function fixture({ early = true, fail = false, ready = true } = {}) {
   const saved = Object.fromEntries(["Services", "Cc", "Ci", "ChromeUtils", "Localization"].map(k => [k, globalThis[k]]));
   const attrs = new Map(); const calls = []; const prefs = new Map(); const presentations = []; let observer;
-  globalThis.Services = { locale: {appLocaleAsBCP47:"en-US",isAppLocaleRTL:false}, env: { get: () => "1" }, prefs: {prefIsLocked: () => false, setBoolPref: (key, value) => prefs.set(key,value), getBoolPref: (key, fallback) => prefs.get(key) ?? fallback, addObserver() {}, removeObserver() {}}, obs: {
+  globalThis.Services = { locale: {appLocaleAsBCP47:"en-US",isAppLocaleRTL:false}, env: { get: () => "1" }, prefs: {prefIsLocked: () => false, setBoolPref: (key, value) => prefs.set(key,value), getBoolPref: (key, fallback) => prefs.get(key) ?? fallback, getStringPref: (key, fallback) => prefs.get(key) ?? fallback, setStringPref: (key, value) => prefs.set(key,value), addObserver() {}, removeObserver() {}}, obs: {
     addObserver(value) { observer = value; }, removeObserver() { observer = null; }
   } };
   const root = { hasAttribute: k => attrs.has(k), setAttribute: (k, v) => attrs.set(k, v) };
@@ -187,6 +187,12 @@ test("first startup presentation uses Firefox localization and negotiated direct
     assert.equal(value.labels.engineRetry,"localized:winui-engine-recovery-retry");
     assert.equal(value.labels.address,"localized:winui-startup-address");
     assert.deepEqual(value.toolbar,{controls:['back','address','extensions','profile'],productMenu:true,menuLabel:'Fenn',menuTooltip:'Localized menu'});
+    // New Tab's placement before the first strip publication follows Firefox's group reach.
+    assert.deepEqual(value.strip,{groupReach:'none'});
+    Services.prefs.setStringPref('fenn.winui.tabstrip.groupReach','large');
+    assert.deepEqual(JSON.parse(prepareStartupPresentation()).strip,{groupReach:'large'});
+    Services.prefs.setStringPref('fenn.winui.tabstrip.groupReach','bogus');
+    assert.deepEqual(JSON.parse(prepareStartupPresentation()).strip,{groupReach:'none'});
     Services.prefs.setBoolPref('fenn.winui.productmenu.enabled',false);
     assert.equal(JSON.parse(prepareStartupPresentation()).toolbar.productMenu,false);
     assert.deepEqual(calls.slice(0,2),[{resources:["branding/brand.ftl","browser/tabbrowser.ftl"],sync:true},{resources:["branding/brand.ftl","browser/appmenu.ftl"],sync:true}]);
@@ -227,6 +233,10 @@ test("saved startup preview tracks profile placement and menu preference without
     observers.get('fenn.winui.productmenu.enabled')();await settle();
     assert.equal(writes.at(-1).toolbar.productMenu,false);
     assert.deepEqual(Object.keys(writes.at(-1).toolbar).sort(),['controls','menuLabel','menuTooltip','productMenu']);
-    assert.equal(observers.size,2);
+    assert.deepEqual(writes.at(-1).strip,{groupReach:'none'});
+    Services.prefs.setStringPref('fenn.winui.tabstrip.groupReach','small');
+    observers.get('fenn.winui.tabstrip.groupReach')();await settle();
+    assert.deepEqual(writes.at(-1).strip,{groupReach:'small'});
+    assert.equal(observers.size,3);
   } finally {Object.assign(globalThis,saved);f.restore();}
 });
