@@ -23,11 +23,11 @@ function fixture(options={}) {
     openTrustedLinkIn:(...args)=>opened.push(args)};
   const owner={addressToolbar:{active:true},addressSession:{sessionId:"session-1"},invalidateAddress(){},
     localization:()=>({formatValueSync:id=>id})};
-  const files=new Map(),timers=[];let uuid=0;
+  const files=new Map(Object.entries(options.files||{})),timers=[];let uuid=0;
   const context=vm.createContext({authorizeNewTabWindow(){},ChromeUtils:{registerWindowActor(){},importESModule:()=>({AboutNewTab:about,BrowserUtils:{whereToOpenLink:e=>e.ctrlKey?"tab":"current"},NewTabPagePreloading:{removePreloadedBrowser(){}},
       PrivateBrowsingUtils:{permanentPrivateBrowsing:false},setTimeout:callback=>timers.push(callback)})},
     Services:{prefs:{getBoolPref:(key,fallback)=>prefs.get(key)??fallback,getIntPref:(key,fallback)=>prefs.get(key)??fallback,addObserver(){},removeObserver(){}},
-      obs:{addObserver(){},removeObserver(){}},locale:{appLocaleAsBCP47:"en-US"},uuid:{generateUUID:()=>`{0000000${++uuid}-0000-4000-8000-000000000000}`}},
+      obs:{addObserver(){},removeObserver(){}},env:{get:()=>""},locale:{appLocaleAsBCP47:"en-US"},uuid:{generateUUID:()=>`{0000000${++uuid}-0000-4000-8000-000000000000}`}},
     Ci:{nsIWebProgressListener:loadFlags},console,
     ...(options.io?{IOUtils:{
       readJSON:async path=>{if(!files.has(path))throw new Error("missing");return JSON.parse(files.get(path));},
@@ -67,7 +67,9 @@ test("new-tab intent presents before any document exists and throughout backing-
   f.model.progress.onStateChange(f.browser,{isTopLevel:true},request,6);
   const ready=f.model.snapshot();
   assert.equal(ready.enabled,true);
-  assert.equal(f.model.execute(f.action(loading.shortcuts[0].id)),2);
+  // One ID per destination: the loading row keeps its button, but only the
+  // document-bound row is actionable.
+  assert.equal(ready.shortcuts[0].id,loading.shortcuts[0].id);
   assert.equal(f.model.execute(f.action(ready.shortcuts[0].id)),1);
 });
 
@@ -199,9 +201,8 @@ test("startup offers the cached page only for a plain default-page launch",()=>{
 });
 
 test("the startup cache keeps destinations in Firefox's file and resolves queued shortcuts",async()=>{
-  const f=fixture({io:true});
-  f.files.set("P/fenn-startup-newtab-targets.json",JSON.stringify({version:1,targets:{
-    abc:"https://example.com/",bad:"javascript:alert(1)","Upper":"https://example.org/"}}));
+  const f=fixture({io:true,files:{"P/fenn-startup-newtab-targets.json":JSON.stringify({version:1,targets:{
+    abc:"https://example.com/",bad:"javascript:alert(1)","Upper":"https://example.org/"}})}});
   assert.equal(f.context.offerStartupNewTab("about:home"),true);
   assert.equal(f.context.offerStartupNewTab("about:home"),false);
   assert.equal(await f.context.resolveStartupShortcut("abc"),"https://example.com/");
@@ -236,4 +237,49 @@ test("the first startup window keeps its initial default page presented while it
   assert.equal(model.snapshot().enabled,true);
   const other=new f.context.WinUINewTabPage(f.window,f.owner);
   assert.equal(other.pendingNewTabs.has(f.browser),false);
+});
+
+test("startup handoff keeps the cached page through toolbar activation and feed loading",async()=>{
+  const image={width:1,height:1,pixels:"00000000"};
+  const f=fixture({io:true,files:{
+    "P/fenn-startup-newtab-targets.json":JSON.stringify({version:1,targets:{abc:"https://example.com/",def:"https://example.org/"}}),
+    "P/fenn-startup-newtab.json":JSON.stringify({version:1,shortcuts:[{id:"abc",label:"Cached A",image},{id:"def",label:"Cached B",image:null}]})}});
+  f.window.gBrowser.tabs=[{}];
+  f.browser.currentURI.spec="about:blank";f.browser.browsingContext.currentWindowGlobal=null;
+  f.context.offerStartupNewTab("about:home");
+  await new Promise(resolve=>setTimeout(resolve,10));
+  f.owner.addressToolbar={active:false};
+  const model=new f.context.WinUINewTabPage(f.window,f.owner);model.loadImage=()=>{};
+  // First publication precedes toolbar activation; the feed has not loaded.
+  const first=model.snapshot();
+  assert.equal(first.enabled,true);
+  assert.deepEqual(first.shortcuts.map(s=>[s.id,s.label]),[["abc","Cached A"],["def","Cached B"]]);
+  assert.deepEqual(first.shortcuts[0].image,image);
+  f.owner.addressToolbar.active=true;
+  f.about.activityStream={store:{getState:()=>({TopSites:{initialized:true}})}};
+  f.about.getTopSites=()=>[{url:"https://example.org/",title:"Live B"},{url:"https://example.com/",title:"Live A"},{url:"https://new.example/",title:"New"}];
+  const live=model.snapshot();
+  assert.deepEqual(live.shortcuts.map(s=>s.id).slice(0,2),["def","abc"]);
+  assert.match(live.shortcuts[2].id,/^[0-9a-f]{32}$/);
+  // Another window's ordinary tab still waits for its own toolbar activation.
+  const other=fixture();other.owner.addressToolbar={active:false};
+  assert.equal(other.model.snapshot().enabled,false);
+});
+
+test("change notifications keep Gecko's markers until the next snapshot decides",()=>{
+  const f=fixture();
+  assert.equal(f.model.snapshot().enabled,true);
+  assert.equal(f.attributes.has("winui-native-newtab"),true);
+  const id=f.model.snapshot().shortcuts[0].id;
+  f.model.changed({type:"newtab-top-sites-changed"});
+  // Removing the markers here would expose Gecko's opaque tab panel until the
+  // asynchronous publication; actions are still revoked at once.
+  assert.equal(f.attributes.has("winui-native-newtab"),true);
+  assert.equal(f.model.execute(f.action(id)),2);
+  assert.equal(f.model.snapshot().enabled,true);
+  assert.equal(f.attributes.has("winui-native-newtab"),true);
+  f.prefs.set("fenn.winui.newtab.enabled",false);f.model.changed();
+  assert.equal(f.attributes.has("winui-native-newtab"),true);
+  assert.equal(f.model.snapshot().enabled,false);
+  assert.equal(f.attributes.has("winui-native-newtab"),false);
 });
