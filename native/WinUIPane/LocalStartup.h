@@ -432,8 +432,11 @@ struct Presenter {
         };
     }
     void PresentNewTab() {
-        if (!newTabPreview || browserEditor) return;
-        bool show = view.selected != 0;
+        // No local draft is selected while a draft is being adopted or a browser
+        // row is selected. Firefox's next publication decides then; hiding here
+        // would expose Gecko's content area until that publication arrives.
+        if (!newTabPreview || browserEditor || !view.selected) return;
+        bool show = true;
         for (uintptr_t i = 0; show && i < view.pending; ++i) {
             ShellStartupView item{};
             if (shell_core_startup_read(pane.shell.core, true, i, &item) == SHELL_STATUS_OK &&
