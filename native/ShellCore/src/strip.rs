@@ -173,6 +173,10 @@ pub struct ShellStripOptions {
 }
 
 pub(crate) const LARGE_GROUP_REACH: f32 = 5.0;
+/// Firefox's default `fenn.winui.tabstrip.groupReach` ("none"). The default
+/// before any publication must match it, or New Tab moves when Firefox
+/// publishes its first options.
+pub(crate) const DEFAULT_GROUP_REACH: f32 = 0.0;
 
 impl Default for ShellStripOptions {
     fn default() -> Self {
@@ -182,7 +186,7 @@ impl Default for ShellStripOptions {
             window_drag_session: 0,
             grouping_delay: 240,
             backdrop: ShellBackdrop::MicaAlt,
-            group_reach: LARGE_GROUP_REACH,
+            group_reach: DEFAULT_GROUP_REACH,
             window_drag_private: false,
             group_glow: false,
             container_glow: false,
@@ -249,7 +253,7 @@ fn backdrop(name: &[u16]) -> Option<ShellBackdrop> {
     }
 }
 
-fn group_reach(name: &[u16]) -> Option<f32> {
+pub(crate) fn group_reach(name: &[u16]) -> Option<f32> {
     if named(name, "none") {
         Some(0.0)
     } else if named(name, "small") {
@@ -711,7 +715,10 @@ mod tests {
         );
         assert_eq!(options.grouping_delay, 240);
         assert_eq!(options.backdrop, ShellBackdrop::MicaAlt);
-        assert_eq!(options.group_reach, LARGE_GROUP_REACH);
+        assert_eq!(options.group_reach, DEFAULT_GROUP_REACH);
+        assert_eq!(group_reach(&text("none")), Some(DEFAULT_GROUP_REACH));
+        assert_eq!(group_reach(&text("large")), Some(LARGE_GROUP_REACH));
+        assert_eq!(group_reach(&text("huge")), None);
     }
 
     #[test]

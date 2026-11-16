@@ -24,7 +24,7 @@
  layout or meaning of anything in [`ffi`] changes; the native host refuses to
  use a core whose version it was not compiled against.
  */
-#define SHELL_CORE_ABI_VERSION 101
+#define SHELL_CORE_ABI_VERSION 102
 
 #define MAX_EDIT_ID 9007199254740991
 
@@ -2096,6 +2096,16 @@ ShellStatus shell_core_stats(ShellCore *core, ShellCoreStats *out);
 ShellStatus shell_core_publication_stats(ShellCore *core,
                                          uint32_t channel,
                                          ShellPublicationCounts *out);
+
+/*
+ DIP for a `fenn.winui.tabstrip.groupReach` name, the same mapping strip
+ publications use. Lets a cached startup presentation place New Tab where
+ Firefox's first publication will. Unknown names are rejected.
+
+ # Safety
+ `name` must be readable for `len` values (null only for zero); `out` writable.
+ */
+ShellStatus shell_core_strip_group_reach(const uint16_t *name, uintptr_t len, float *out);
 
 /*
  Validate a strip publication's envelope before the host stages anything.

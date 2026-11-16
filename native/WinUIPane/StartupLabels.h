@@ -31,6 +31,10 @@ inline winrt::Windows::Data::Json::JsonObject Parse(winrt::hstring const& json) 
             if (text.empty() || text.size() > 1024 || std::wstring_view(text).find(L'\0') != std::wstring::npos)
                 winrt::throw_hresult(E_INVALIDARG);
         }
+    if (data.HasKey(L"strip")) {
+        const auto reach = data.GetNamedObject(L"strip").GetNamedString(L"groupReach");
+        if (reach.empty() || reach.size() > 16) winrt::throw_hresult(E_INVALIDARG);
+    }
     if (data.HasKey(L"toolbar")) {
         auto toolbar = data.GetNamedObject(L"toolbar");
         (void)toolbar.GetNamedBoolean(L"productMenu");
