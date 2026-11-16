@@ -114,6 +114,11 @@ struct NativeNavigationToolbar {
     NativeToolbarCustomization::State layoutState;
     std::vector<winrt::hstring> startupControls;
     bool startupProductMenu{};
+    // Before Firefox publishes command state, show the controls as a new tab
+    // shows them (only Back and Forward unavailable) but act on nothing, so the
+    // toolbar does not change appearance when Firefox connects.
+    bool startupLook{};
+    bool StartupEnabled(size_t i) const { return startupLook && i >= 2 && i != 6 && i != 11; }
     void StartupLayout(JObject const& preview) {
         // A new/missing-cache profile uses a neutral disabled stock preview.
         // It is not a placement model or command authority; Firefox replaces it.
@@ -125,7 +130,9 @@ struct NativeNavigationToolbar {
         startupControls.clear();
         for (auto value : initial.GetNamedArray(L"controls")) startupControls.push_back(value.GetString());
         startupProductMenu = initial.GetNamedBoolean(L"productMenu");
-        productMenu.button.IsEnabled(false);
+        startupLook = true;
+        // Its click acts only once Firefox enables the menu.
+        productMenu.button.IsEnabled(true);
         productMenu.button.Visibility(startupProductMenu ? Microsoft::UI::Xaml::Visibility::Visible
                                                          : Microsoft::UI::Xaml::Visibility::Collapsed);
         Microsoft::UI::Xaml::Automation::AutomationProperties::SetName(productMenu.button,
@@ -137,6 +144,7 @@ struct NativeNavigationToolbar {
     void FinishStartupLayout() {
         startupControls.clear();
         startupProductMenu = false;
+        startupLook = false;
     }
 
     std::wstring pendingOverflow, sentOverflow;
@@ -353,7 +361,7 @@ struct NativeNavigationToolbar {
                     ((GetKeyState(VK_SHIFT) & 0x8000) ? 4u : 0u) | ((GetKeyState(VK_LWIN) & 0x8000) ? 8u : 0u);
             });
             button.Click([this, i, alive = std::weak_ptr<int>(lifetime)](auto const&, auto const&) {
-                if (alive.expired() || !activate || !buttons[i].IsEnabled() || !visible) return;
+                if (alive.expired() || !activate || !buttons[i].IsEnabled() || !visible || startupLook) return;
                 if (i == 5 && customization.editing) {
                     customization.Hide();
                     return;
@@ -395,6 +403,7 @@ struct NativeNavigationToolbar {
                 button.ContextRequested([this, i, alive = std::weak_ptr<int>(lifetime)](auto const&, auto const& args) {
                     if (alive.expired() || !visible || customization.editing || !activate) return;
                     args.Handled(true);
+                    if (startupLook) return;
                     activate(i == 7 ? L"widget-menu:home" : L"widget-menu:downloads", 0, buttons[i]);
                 });
             button.VerticalAlignment(VerticalAlignment::Center);
@@ -403,7 +412,7 @@ struct NativeNavigationToolbar {
                 button.ContextRequested([this, alive = std::weak_ptr<int>(lifetime)](auto const&, auto const& args) {
                     if (!alive.expired()) {
                         args.Handled(true);
-                        customization.Open(buttons[5]);
+                        if (!startupLook) customization.Open(buttons[5]);
                     }
                 });
             if (i < 2) {
@@ -696,7 +705,7 @@ struct NativeNavigationToolbar {
             }
         }
         for (size_t i = 0; i < buttons.size(); i++) {
-            const bool enabled = visible && (customization.editing || commandState[i].enabled);
+            const bool enabled = visible && (customization.editing || commandState[i].enabled || StartupEnabled(i));
             if (buttons[i].IsEnabled() != enabled) buttons[i].IsEnabled(enabled);
         }
         for (size_t i = 0; i < indicatorButtons.size(); i++) {
@@ -1044,8 +1053,11 @@ struct NativeNavigationToolbar {
         stopping = visible && state[2].stopping;
         const auto symbol = stopping ? Controls::Symbol::Cancel : Controls::Symbol::Refresh;
         if (icons[2].Symbol() != symbol) icons[2].Symbol(symbol);
+        // Firefox's own state (it always carries labels) ends the startup look.
+        if (startupLook && std::any_of(state.begin(), state.end(), [](auto const& s) { return !s.label.empty(); }))
+            startupLook = false;
         for (size_t i = 0; i < buttons.size(); ++i) {
-            const bool enabled = visible && state[i].enabled;
+            const bool enabled = visible && (state[i].enabled || StartupEnabled(i));
             if (buttons[i].IsEnabled() != enabled) buttons[i].IsEnabled(enabled);
             if (!state[i].label.empty()) name(buttons[i], state[i].label);
             if (!state[i].tooltip.empty()) {
