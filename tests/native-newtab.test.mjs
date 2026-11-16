@@ -27,7 +27,7 @@ function fixture(options={}) {
   const context=vm.createContext({authorizeNewTabWindow(){},ChromeUtils:{registerWindowActor(){},importESModule:()=>({AboutNewTab:about,BrowserUtils:{whereToOpenLink:e=>e.ctrlKey?"tab":"current"},NewTabPagePreloading:{removePreloadedBrowser(){}},
       PrivateBrowsingUtils:{permanentPrivateBrowsing:false},setTimeout:callback=>timers.push(callback)})},
     Services:{prefs:{getBoolPref:(key,fallback)=>prefs.get(key)??fallback,getIntPref:(key,fallback)=>prefs.get(key)??fallback,addObserver(){},removeObserver(){}},
-      obs:{addObserver(){},removeObserver(){}},uuid:{generateUUID:()=>`{0000000${++uuid}-0000-4000-8000-000000000000}`}},
+      obs:{addObserver(){},removeObserver(){}},locale:{appLocaleAsBCP47:"en-US"},uuid:{generateUUID:()=>`{0000000${++uuid}-0000-4000-8000-000000000000}`}},
     Ci:{nsIWebProgressListener:loadFlags},console,
     ...(options.io?{IOUtils:{
       readJSON:async path=>{if(!files.has(path))throw new Error("missing");return JSON.parse(files.get(path));},
@@ -215,6 +215,7 @@ test("the startup cache keeps destinations in Firefox's file and resolves queued
   const presentation=JSON.parse(f.files.get("P/fenn-startup-newtab.json"));
   const targets=JSON.parse(f.files.get("P/fenn-startup-newtab-targets.json")).targets;
   assert.equal(JSON.stringify(presentation).includes("https:"),false);
+  assert.equal(presentation.locale,"en-US");
   assert.deepEqual(presentation.shortcuts.map(s=>s.label),["Example","New"]);
   assert.equal(presentation.shortcuts[0].id,"abc");
   assert.match(presentation.shortcuts[1].id,/^[0-9a-f]{32}$/);
