@@ -309,4 +309,11 @@ test("the cache carries the default tab face and empty-field address for the she
   assert.equal(g.context.startupTabImage(tab,"",2),null);
   tab.linkedBrowser.currentURI.spec="https://example.com/";
   assert.equal(g.context.startupTabImage(tab,"",1),null);
+  // Until Firefox decodes the engine icon, the same engine keeps the cached one.
+  const pending={text:"typed",modes:{buttonLabel:"Engine"}};
+  g.model.noteAddress(pending);
+  assert.equal(JSON.stringify(pending.modes),JSON.stringify({buttonLabel:"Engine",image:engine}));
+  const other={text:"typed",modes:{buttonLabel:"Other"}};
+  g.model.noteAddress(other);
+  assert.equal(other.modes.image,undefined);
 });

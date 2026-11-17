@@ -786,8 +786,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (GetEnvironmentVariableW(L"FENN_PANE_DIAGNOSTICS", nullptr, 0)) {
         wchar_t trace[1024]{};
         const auto length = GetEnvironmentVariableW(L"FENN_SHELL_TRACE", trace, 1024);
-        FILE* ignored{};
-        if (length && length < 1024) _wfreopen_s(&ignored, trace, L"a", stderr);
+        // _wfreopen shares the file (the _s variant denies readers), so tests
+        // can read the trace while the shell runs.
+#pragma warning(suppress : 4996)
+        if (length && length < 1024) _wfreopen(trace, L"a", stderr);
     }
     try {
         int count{};

@@ -188,6 +188,35 @@ test("only background label text mutations omit the address refresh", () => {
   assert.equal(f.pane.stripDirty,true);
 });
 
+test("the address placeholder is published only once it translates the field's current ID", async () => {
+  const f=fixture([]), calls=[];
+  const field={attributes:{"data-l10n-id":"urlbar-placeholder",placeholder:"Search or enter address"},
+    getAttribute(name){return this.attributes[name];}};
+  let pending=[];
+  f.context.gURLBar={inputField:field};
+  f.context.document={documentElement:{},l10n:{
+    getAttributes:node=>({id:node.attributes["data-l10n-id"],args:node.attributes["data-l10n-args"]||null}),
+    translateElements:()=>new Promise(resolve=>pending.push(resolve))}};
+  f.pane.addressField=field;f.pane.urlbar={};f.pane.modeSwitcher={};f.pane.schedule=()=>calls.push(1);
+  const published=()=>f.pane.placeholderSource&&f.pane.placeholderSource===f.pane.placeholderL10n()
+    ?field.getAttribute("placeholder"):undefined;
+  const settle=async()=>{for(const resolve of pending.splice(0))resolve();await new Promise(r=>setTimeout(r,0));};
+  f.pane.confirmPlaceholder();await settle();
+  assert.equal(published(),"Search or enter address");
+  // Firefox names the engine: the old text stays shown until its translation lands.
+  field.attributes["data-l10n-id"]="urlbar-placeholder-with-name";
+  field.attributes["data-l10n-args"]='{"name":"Engine"}';
+  f.pane.handleMutations([{type:"attributes",target:field,attributeName:"data-l10n-id"}]);
+  assert.equal(published(),undefined);
+  field.attributes.placeholder="Search with Engine or enter address";
+  f.pane.handleMutations([{type:"attributes",target:field,attributeName:"placeholder"}]);
+  await settle();
+  assert.equal(published(),"Search with Engine or enter address");
+  // Re-applying the same text is not another change to confirm.
+  f.pane.handleMutations([{type:"attributes",target:field,attributeName:"placeholder"}]);
+  assert.equal(pending.length,0);
+});
+
 function schedulingFixture() {
   const f=fixture([]), tasks=new Map(), frames=new Map();let serial=0;
   f.context.window.setTimeout=callback=>{const id=++serial;tasks.set(id,callback);return id;};

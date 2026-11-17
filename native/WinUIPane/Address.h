@@ -441,6 +441,8 @@ struct NativeAddress {
         if (action.decision == NativeShellCore::Defer || action.decision == NativeShellCore::DropIntent) return;
         auto value = Message(kind);
         if (firefoxRequested) value.SetNamedValue(L"firefoxRequested", JValue::CreateBooleanValue(true));
+        if (incoming == NativeShellCore::Focus && quietFocus)
+            value.SetNamedValue(L"quiet", JValue::CreateBooleanValue(true));
         if (incoming == NativeShellCore::Select && traversal)
             value.SetNamedValue(L"traverse", JValue::CreateNumberValue(traversal));
         if (incoming == NativeShellCore::Fallback || incoming == NativeShellCore::Clipboard ||
@@ -1620,6 +1622,9 @@ struct NativeAddress {
     }
     // A cached new-tab shortcut activated before Firefox connects.
     std::function<void(winrt::hstring const&)> startupShortcut;
+    // The next focus action adopts the editor without opening a query for an
+    // empty field: the startup handoff is not a user click into the field.
+    bool quietFocus{};
     // Refuses user edits while no startup draft or browser session owns the
     // text. Unlike IsReadOnly, it keeps the focused editor's focus visuals.
     bool startupLocked{};
@@ -2082,11 +2087,15 @@ struct NativeAddress {
         PresentNewTab(newTabState);
         syncing = true;
         try {
-            auto placeholder = snapshot.GetNamedString(L"placeholder", L"Search or enter address");
-            NativeJson::RequireLength(placeholder, NativeJson::kMaxShortLabel);
-            field.PlaceholderText(placeholder);
-            // Firefox's own field is named by its placeholder text.
-            if (!placeholder.empty()) Automation::AutomationProperties::SetName(field, placeholder);
+            // Firefox omits the placeholder while its translation is pending;
+            // the field keeps the one it shows.
+            if (snapshot.HasKey(L"placeholder")) {
+                auto placeholder = snapshot.GetNamedString(L"placeholder");
+                NativeJson::RequireLength(placeholder, NativeJson::kMaxShortLabel);
+                field.PlaceholderText(placeholder);
+                // Firefox's own field is named by its placeholder text.
+                if (!placeholder.empty()) Automation::AutomationProperties::SetName(field, placeholder);
+            }
             if (snapshot.HasKey(L"labels")) {
                 auto labels = snapshot.GetNamedObject(L"labels");
                 auto suggestionsName = labels.GetNamedString(L"suggestions", L"Address suggestions");
