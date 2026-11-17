@@ -16,6 +16,7 @@ function fixture() {
   if(command==='cmd_cut'){field.value=field.value.slice(0,field.selectionStart)+field.value.slice(field.selectionEnd);field.selectionEnd=field.selectionStart;}
  }})};
  Object.assign(session,{sessionId:'s',editId:3,input:{inputField:field,
+ view:{nativePresentation:null,close(){},clearSelection(){}},controller:{visibleResults:[]},
  getCutEdit(selection){return planUrlbarCut({...selection,readOnly:this.readOnly});},
  _getSelectedValueForClipboard:({text,start,end})=>text.slice(start,end)},window:{InputEvent:class{constructor(type,init){Object.assign(this,init);}}},
  changed(){},query(text,event,edit){queries.push({text,event,edit});field.value=text;
@@ -85,6 +86,18 @@ test('replacing selected text with identical clipboard text still publishes coll
  assert.equal(f.session.clipboard({...f.request,clipboard:'cmd_paste'}),1);
  assert.equal(f.session.clipboardResult.start,5);assert.equal(f.session.clipboardResult.end,5);
  assert.equal(f.queries[0].event.inputType,'insertFromPaste');
+ assert.deepEqual({...f.queries[0].edit},{inputType:'insertFromPaste',selectionStart:5,selectionEnd:5},
+  'a paste is a native edit, so it runs the native query and not the legacy one');
+ assert.equal(f.session.input.view.nativePresentation,f.session);
+ assert.equal(f.session.nativeOpen,true,'the Enter after a paste finds native suggestions open');
+});
+
+test('a paste while Firefox owns the presentation keeps its owner',()=>{
+ const f=fixture(),owner={};f.session.input.view.nativePresentation=owner;
+ f.field.controllers.getControllerForCommand=()=>({isCommandEnabled:()=>true,doCommand(){f.field.value='alpha pasted';f.field.setSelectionRange(12,12);}});
+ assert.equal(f.session.clipboard({...f.request,clipboard:'cmd_paste'}),1);
+ assert.equal(f.session.input.view.nativePresentation,owner);
+ assert.notEqual(f.session.nativeOpen,true);
 });
 test('latest carried edit is accepted before formatting the copy selection',()=>{
  const f=fixture();f.session.acceptEdit=request=>{f.session.editId=request.editId;f.field.value=request.text;return {status:'accepted'};};

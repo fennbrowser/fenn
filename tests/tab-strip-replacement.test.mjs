@@ -2,9 +2,14 @@ import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {test} from "node:test";
 import {runInNewContext} from "node:vm";
+import {WinUIFallbackLog, WinUIFallbackStates as fallbackStates} from "../upstream/firefox/browser/base/content/WinUIFallbackLog.sys.mjs";
 
 const source = readFileSync(new URL("../upstream/firefox/browser/base/content/browser-winui-pane.js", import.meta.url), "utf8");
+let fallbackLog;
 function fixture() {
+  WinUIFallbackLog.resetForTesting();
+  WinUIFallbackLog.persistence = {...WinUIFallbackLog.persistence, enabled: () => false, log() {}, now: () => "t"};
+  fallbackLog = {WinUIFallbackLog, WinUIFallbackStates: fallbackStates};
   const prefs = new Map(), observers = new Map(), posted = [], attributes = new Map(), timers = new Map();
   let timerId = 0;
   const element = () => ({style: {}, attributes: new Map(), listeners: new Map(),
@@ -17,6 +22,11 @@ function fixture() {
     toggleAttribute(name, active) {if (active) attributes.set(name, ""); else attributes.delete(name);}};
   const menu = element(), state = {attached: true, revision: 1, locked: false, published: 0};
   const context = {AppConstants: {platform: "win"}, gDialogBox: {isOpen: false},
+    PrivateBrowsingUtils: {isWindowPrivate: () => false},
+    ChromeUtils: {importESModule(url) {
+      if (url !== "chrome://browser/content/WinUIFallbackLog.sys.mjs") throw new Error(`unexpected module ${url}`);
+      return fallbackLog;
+    }},
     window: {toolbar: {visible: true}, addEventListener() {},
       setTimeout(callback) {timers.set(++timerId,callback);return timerId;},
       clearTimeout(id) {timers.delete(id);}, windowUtils: {
@@ -205,4 +215,67 @@ test("group popups anchor to the native strip when Firefox's label has no frame"
   assert.deepEqual({...pane.groupMenuFallbackRect()}, {x: 100, y: 50, width: 900, height: 40});
   pane.element.style.display = "none";
   assert.equal(pane.groupMenuFallbackRect(), null);
+});
+
+const logged = () => WinUIFallbackLog.entries.map(({surface, state, reason}) => `${surface} ${state} ${reason}`);
+
+test("tab-strip handoffs are logged once per transition, after the first native publication", () => {
+  const f = fixture();
+  f.prefs.set(f.pane.replaceTabsPref, true);
+  f.state.revision = 0;
+  f.menu.children = [{id: "custom-extension", localName: "toolbarbutton"}];
+  f.pane.update();
+  assert.deepEqual(logged(), [], "no state before the strip has published");
+  f.state.revision = 2;
+  f.pane.update();
+  f.pane.update();
+  assert.deepEqual(logged(), ["tab-strip fallback unrepresented-tab-controls"]);
+  assert.deepEqual(WinUIFallbackLog.entries[0].details,
+    {controls: 1, extensionControls: 0, firstControl: "custom-extension", attached: true});
+  f.menu.children = [];
+  f.pane.update();
+  f.context.window.fullScreen = true;
+  f.pane.update();
+  f.context.window.fullScreen = false;
+  f.prefs.set(f.pane.replaceTabsPref, false);
+  f.pane.update();
+  assert.deepEqual(logged(), [
+    "tab-strip fallback unrepresented-tab-controls",
+    "tab-strip restored unrepresented-tab-controls",
+    "tab-strip fallback fullscreen",
+    "tab-strip fallback replacement-disabled",
+  ]);
+});
+
+test("the retained toolbar logs why it stays visible, leaving inactive-row reasons to the row", () => {
+  const f = fixture(), {pane} = f;
+  pane.attached = true;
+  pane.addressToolbar = {active: false, navigation: true, indicatorState: () => ({}), hasVisibleUnhostedWidgets: () => false};
+  pane.updateToolbarHidden();
+  pane.addressToolbar.active = true;
+  pane.updateToolbarHidden();
+  pane.addressToolbar.hasVisibleUnhostedWidgets = () => true;
+  pane.addressToolbar.visibleUnhostedNodes = [{id: "ext_example-browser-action"}, {id: "home-button"}];
+  pane.updateToolbarHidden();
+  assert.deepEqual(WinUIFallbackLog.entries.at(-1).details,
+    {controls: 2, extensionControls: 1, firstControl: "home-button", attached: true});
+  pane.addressToolbar.indicatorState = () => ({private: {shown: true, label: ""}});
+  pane.updateToolbarHidden();
+  assert.deepEqual(WinUIFallbackLog.entries.at(-1).details, {indicators: 1, firstIndicator: "private", attached: true});
+  pane.addressToolbar.active = false;
+  pane.updateToolbarHidden();
+  assert.deepEqual(logged(), [
+    "navigation-toolbar fallback unhosted-widgets",
+    "navigation-toolbar fallback unlabeled-indicator",
+  ]);
+  pane.addressToolbar = {active: true, navigation: true, indicatorState: () => ({}), hasVisibleUnhostedWidgets: () => false};
+  pane.updateToolbarHidden();
+  assert.equal(logged().at(-1), "navigation-toolbar restored unlabeled-indicator");
+});
+
+test("a refused native host logs the native-shell fallback", () => {
+  const f = fixture();
+  f.state.attached = false;
+  f.pane.update();
+  assert.deepEqual(logged(), ["native-shell fallback attach-refused"]);
 });

@@ -896,6 +896,30 @@ test('dispatcher counts an editor fallback once and records stale activation han
   assert.equal(C.report().fallbackReasons['activation-stale'],1);
 });
 
+test('a stale activation logs the failing check and its context without page addresses or text',()=>{
+  const f=fixture(),C=f.s.constructor,original=C.logFallback,logged=[];
+  C.logFallback=(...entry)=>logged.push(entry);
+  try{
+    const active=f.s.active,browser=f.window.gBrowser.selectedBrowser;
+    f.s.nativeOpen=true;
+    active.page='about:blank';
+    browser.currentURI={spec:'about:newtab'};
+    assert.equal(f.s.activate(active.revision,f.row.id),'stale');
+    browser.currentURI={spec:active.page='https://example.com/secret?q=typed'};
+    f.input.inputField.value=active.inputValue+'x';
+    assert.equal(f.s.activate(active.revision+1,f.row.id),'stale');
+    assert.equal(f.s.activate(active.revision,f.row.id),'stale');
+  }finally{C.logFallback=original;}
+  const [page,revision,input]=logged.map(([surface,reason,,details])=>({surface,reason,...details}));
+  assert.equal(page.surface,'address');assert.equal(page.reason,'activation-stale');
+  assert.equal(page.check,'page');assert.equal(page.recordedPage,'about-blank');assert.equal(page.currentPage,'about-newtab');
+  assert.equal(page.source,'independent');assert.equal(page.row,'chosen');assert.equal(page.sameBrowser,true);
+  assert.equal(revision.check,'revision');assert.equal(revision.requestedRevision,revision.activeRevision+1);
+  assert.equal(input.check,'input');assert.equal(input.fieldLength,input.expectedLength+1);
+  assert.equal(input.recordedPage,'web');
+  assert(!JSON.stringify(logged).includes('example'),'no host, path or query reaches the log');
+});
+
 test('selection and native requested handoffs carry distinct reasons',()=>{
   const f=fixture(),pane=wirePaneFallback(f),C=f.s.constructor;
   f.s.selectResult=()=>({status:'firefox-fallback'});
@@ -946,6 +970,17 @@ test('diagnostic lists keep only the most recent entries',()=>{
   assert.equal(f.s.constructor.counters.fallbackTotal,450);
 });
 
+test('address fallbacks also reach the shared all-surface log',()=>{
+  const f=fixture(),C=f.s.constructor,original=C.logFallback,logged=[];
+  C.logFallback=(...entry)=>logged.push(entry);
+  try{
+    C.recordFallback('toolbar-host-refused',{privateWindow:false,surface:'navigation-toolbar'});
+    C.recordFallback('selection-not-presentable',{privateWindow:true});
+    C.recordFallback('Not A Label');
+  }finally{C.logFallback=original;}
+  assert.deepEqual(logged,[['navigation-toolbar','toolbar-host-refused',false,null],['address','selection-not-presentable',true,null],['address','unspecified-handoff',true,null]]);
+});
+
 test('immediate Enter applies a superseded arrow-clear before activation and rejects a stale clear',()=>{
   const f=fixture(),pane=wirePaneFallback(f),calls=[];
   const action={version:1,session:f.s.sessionId,kind:'activate',revision:1,id:'',clearSelection:true};
@@ -957,4 +992,36 @@ test('immediate Enter applies a superseded arrow-clear before activation and rej
   f.s.selectResult=()=>({status:'stale'});
   pane.executeAddressRequest(action);
   assert.deepEqual(calls,[],'a stale pending clear cannot submit a different query');
+});
+
+// A fast Enter can name the row ID of the publication before the latest one.
+test('an Enter naming an earlier publication\'s ID activates that same result, and visibility carries over',()=>{
+  const f=fixture();
+  f.s.notePublishedRow(f.s.active,'s:1:0:0',f.result);
+  f.s.nativeVisible=[];f.s.active.visibleResults=new Set([f.result]);
+  assert.equal(f.s.activate(1,'s:1:0:0',{}),'activated');
+  assert.equal(f.calls.some(c=>c[0]==='address-fallback'),false);
+});
+
+const captureLog=f=>{const logged=[];f.s.constructor.logFallback=(...entry)=>logged.push(entry);return logged;};
+
+test('an earlier heuristic ID follows this query\'s current heuristic; other unknown IDs stay stale',()=>{
+  const f=fixture();
+  f.s.notePublishedRow(f.s.active,'s:1:0:0',{id:9,heuristic:true});
+  assert.equal(f.s.activate(1,'s:1:0:0',{}),'activated','Enter acts on the current heuristic, as Firefox\'s own Enter would');
+  const g=fixture(),logged=captureLog(g);
+  g.s.notePublishedRow(g.s.active,'s:1:0:0',{id:9,heuristic:false});
+  assert.equal(g.s.activate(1,'s:1:0:0',{}),'stale','a replaced non-heuristic row is not guessed');
+  assert.equal(g.s.activate(1,'s:1:9:9',{}),'stale');
+  assert.deepEqual(logged.map(([,reason,,d])=>[reason,d.check]),[['activation-stale','row'],['activation-stale','row']]);
+});
+
+test('editor fallbacks log whether Firefox completed the Enter',()=>{
+  const f=fixture({visible:false}),completed=captureLog(f);
+  assert.equal(f.s.activate(1,'',{}),'activated');
+  const hidden=fixture({visible:false,heuristic:false}),lost=captureLog(hidden);
+  assert.equal(hidden.s.activate(1,hidden.row.id,{}),'firefox-fallback');
+  assert.deepEqual([...completed,...lost].map(([surface,reason,,d])=>[surface,reason,d.step,d.completedByFirefox]),
+    [['address','not-visible','activate-independent',true],['address','not-visible','activate-independent',false]]);
+  assert.equal(f.s.constructor.counters.fallbacks.at(-1),'not-visible','the tally still counts it');
 });
