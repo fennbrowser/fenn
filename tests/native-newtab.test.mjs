@@ -97,7 +97,38 @@ test("content focus refused by the hidden page is given once the page withdraws"
   assert.equal(f.model.snapshot().enabled,false);
   assert.deepEqual(focused,["refused","page"]);
   assert.equal(f.window.document.activeElement,f.browser);
+  assert.ok(!Object.hasOwn(f.browser,"focus"));
+});
+
+test("the load's session replacement does not cancel the deferred page focus",()=>{
+  const f=fixture();const proxy={},focused=[];
+  Object.setPrototypeOf(f.browser,{focus(){focused.push("focus");}});
+  f.browser.isConnected=true;f.owner.addressSession.editId=7;
+  f.owner.addressToolbar.proxy=proxy;f.window.document.activeElement=proxy;
+  f.model.snapshot();
+  f.browser.focus();
+  f.owner.addressSession={sessionId:"session-2",editId:0};
+  focused.length=0;
+  f.browser.currentURI.spec="https://example.com/";
+  f.model.snapshot();
+  assert.deepEqual(focused,["focus"]);
   assert.ok(!Object.hasOwn(f.browser,"focus"),"the focus hook is removed with the page");
+});
+
+test("a newer edit or address entry supersedes the hidden page's focus request",()=>{
+  for(const supersede of [f=>{f.owner.addressSession.editId=8;},f=>f.model.focusEntered()]){
+    const f=fixture();const proxy={},focused=[];
+    Object.setPrototypeOf(f.browser,{focus(){focused.push("focus");}});
+    f.browser.isConnected=true;f.owner.addressSession.editId=7;
+    f.owner.addressToolbar.proxy=proxy;f.window.document.activeElement=proxy;
+    f.model.snapshot();
+    f.browser.focus();
+    supersede(f);
+    focused.length=0;
+    f.browser.currentURI.spec="https://example.com/";
+    f.model.snapshot();
+    assert.deepEqual(focused,[]);
+  }
 });
 
 test("withdrawal leaves focus alone when it moved or no content focus was asked",()=>{
