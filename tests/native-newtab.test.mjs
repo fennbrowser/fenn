@@ -74,6 +74,47 @@ test("new-tab intent presents before any document exists and throughout backing-
   assert.equal(f.model.execute(f.action(ready.shortcuts[0].id)),1);
 });
 
+test("focus entering a new tab places the editor without entry motion",()=>{
+  const f=fixture();openPending(f);
+  f.model.focusEntered();
+  assert.equal(f.model.snapshot().animate,false);
+});
+
+test("content focus refused by the hidden page is given once the page withdraws",()=>{
+  const f=fixture();
+  const proxy={},focused=[];
+  // Gecko refuses focus inside the hidden stack.
+  Object.setPrototypeOf(f.browser,{focus(){focused.push(f.attributes.has("winui-native-newtab")?"refused":"page");
+    if(!f.attributes.has("winui-native-newtab"))f.window.document.activeElement=f.browser;}});
+  f.browser.isConnected=true;
+  f.owner.addressToolbar.proxy=proxy;f.window.document.activeElement=proxy;
+  assert.equal(f.model.snapshot().enabled,true);
+  f.browser.focus();
+  assert.deepEqual(focused,["refused"]);
+  assert.equal(f.model.snapshot().enabled,true,"focus waits while the page is shown");
+  assert.deepEqual(focused,["refused"]);
+  f.browser.currentURI.spec="https://example.com/";
+  assert.equal(f.model.snapshot().enabled,false);
+  assert.deepEqual(focused,["refused","page"]);
+  assert.equal(f.window.document.activeElement,f.browser);
+  assert.ok(!Object.hasOwn(f.browser,"focus"),"the focus hook is removed with the page");
+});
+
+test("withdrawal leaves focus alone when it moved or no content focus was asked",()=>{
+  for(const moved of [true,false]){
+    const f=fixture();const proxy={},focused=[];
+    Object.setPrototypeOf(f.browser,{focus(){focused.push("focus");}});
+    f.browser.isConnected=true;
+    f.owner.addressToolbar.proxy=proxy;f.window.document.activeElement=proxy;
+    f.model.snapshot();
+    if(moved){f.browser.focus();f.window.document.activeElement={};}
+    focused.length=0;
+    f.browser.currentURI.spec="https://example.com/";
+    f.model.snapshot();
+    assert.deepEqual(focused,[]);
+  }
+});
+
 test("early presentation cancels on other navigation, failed load or tab closure",()=>{
   for(const cancel of [
     f=>f.model.progress.onStateChange(f.browser,{isTopLevel:true},{QueryInterface:()=>({originalURI:{spec:"https://example.com/"}})},3),
