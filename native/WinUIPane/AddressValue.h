@@ -33,7 +33,7 @@ struct NativeAddressValue {
                       LR"(
             <TextBlock xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                 IsHitTestVisible="False" IsTextSelectionEnabled="False" Visibility="Collapsed"
-                AutomationProperties.AccessibilityView="Raw" VerticalAlignment="Center"
+                AutomationProperties.AccessibilityView="Raw" VerticalAlignment="Stretch"
                 TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" TextAlignment="Left"
                 TextReadingOrder="DetectFromContent" FlowDirection="LeftToRight"><Run Foreground="{ThemeResource TextFillColorSecondaryBrush}"/><Run Foreground="{ThemeResource TextFillColorPrimaryBrush}"/><Run Foreground="{ThemeResource TextFillColorSecondaryBrush}"/></TextBlock>)")
                       .as<Controls::TextBlock>();
@@ -77,8 +77,13 @@ struct NativeAddressValue {
             Hide();
             return;
         }
+        // Inset exactly like the template's ContentElement and placeholder
+        // TextBlock (Margin=BorderThickness, Padding=Padding, top-aligned):
+        // the TextBox draws its line from the top of that inset, so centering
+        // the overlay in the field put formatted URLs below plain/search text.
         auto padding = field.Padding(), border = field.BorderThickness();
-        display.Margin({padding.Left + border.Left, 0, padding.Right + border.Right, 0});
+        display.Margin({padding.Left + border.Left, padding.Top + border.Top, padding.Right + border.Right,
+                        padding.Bottom + border.Bottom});
         display.FontFamily(field.FontFamily());
         display.FontSize(field.FontSize());
         display.FontWeight(field.FontWeight());
