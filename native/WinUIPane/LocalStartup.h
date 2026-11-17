@@ -16,6 +16,9 @@ struct Presenter {
     bool applying{};
     bool browserEditor{};
     NativeNavigationToolbar::JObject toolbarPreview{nullptr};
+    // Firefox's cached empty-field placeholder, kept until its live address
+    // publication replaces it; the generic startup label must not.
+    hstring cachedPlaceholder;
     // Cached new-tab page offered by this launch's live Firefox presentation.
     // Shown for the selected local draft until it submits or Firefox publishes.
     NativeNewTabPage::Object newTabPreview{nullptr};
@@ -221,7 +224,9 @@ struct Presenter {
         pane.strip->hasGroupLayout = true;
         pane.startupKey = [this](MSG const& message) { return Key(message); };
         address.root.Visibility(Microsoft::UI::Xaml::Visibility::Visible);
-        address.root.Margin({8, 4, 8, 4});
+        // ArrangeEditor places the editor inside its slot; a margin here would
+        // offset it again until Firefox's first publication clears it.
+        address.root.Margin({0, 0, 0, 0});
         address.toolbarSurface.Visibility(Microsoft::UI::Xaml::Visibility::Visible);
         address.navigation->Apply({}, true);
         address.navigation->Layout({});
@@ -432,6 +437,39 @@ struct Presenter {
             if (Observe() && Run(7, view.selected, modifiers, id)) Refresh(false);
         };
     }
+    // Adoption replaces a retired draft's row by its browser's row. Move the
+    // existing TabViewItem to the new identity so TabView keeps its selection
+    // and does not build a new item for the same tab.
+    void ReuseRow(uint32_t from, uint32_t to) {
+        auto& strip = *pane.strip;
+        auto found = strip.rows.find(from);
+        if (found == strip.rows.end() || strip.rows.contains(to)) return;
+        auto row = found->second;
+        strip.rows.erase(found);
+        strip.rows.emplace(to, row);
+        row.Tag(box_value(to));
+        Microsoft::UI::Xaml::Automation::AutomationProperties::SetAutomationId(row, L"FennTab-" + to_hstring(to));
+        auto move = [&](auto& entries) {
+            auto node = entries.extract(from);
+            if (!node.empty()) {
+                node.key() = to;
+                entries.insert(std::move(node));
+            }
+        };
+        move(strip.outlines);
+        move(strip.fadedTabs);
+        move(strip.separatorTints);
+        move(strip.startupFaces);
+        if (strip.outlinedTabs.erase(from)) strip.outlinedTabs.insert(to);
+        strip.startupLoading.erase(from);
+        for (auto& id : strip.publishedOrder)
+            if (id == from) id = to;
+        for (auto& slot : strip.groupLayout)
+            if (slot.tab == from) slot.tab = to;
+        if (strip.activeTabId == from) strip.activeTabId = to;
+        if (strip.queuedActive == from) strip.queuedActive = to;
+        strip.AttachMenu(row, to);
+    }
     bool Submitted(uint64_t draft) {
         for (uintptr_t i = 0; i < view.pending; ++i) {
             ShellStartupView item{};
@@ -543,8 +581,13 @@ struct Presenter {
             pane.address->startupLocked = false;
             SetBrowserEditor(true);
             // Local focus never started a Firefox query. Admit the ordinary
-            // focus request now so Enter works even without another text edit.
-            if (pane.address->EditorOwned()) pane.address->Action(L"focus");
+            // focus request now so Enter works even without another text edit;
+            // an empty field opens no suggestions, as a focused new tab does not.
+            if (pane.address->EditorOwned()) {
+                pane.address->quietFocus = true;
+                pane.address->Action(L"focus");
+                pane.address->quietFocus = false;
+            }
             Feedback(SHELL_STATUS_OK);
             return true;
         }
@@ -575,7 +618,11 @@ struct Presenter {
             pane.address->field.IsReadOnly(false);
             pane.address->startupLocked = false;
             SetBrowserEditor(true);
-            if (pane.address->EditorOwned()) pane.address->Action(L"focus");
+            if (pane.address->EditorOwned()) {
+                pane.address->quietFocus = true;
+                pane.address->Action(L"focus");
+                pane.address->quietFocus = false;
+            }
             Feedback(SHELL_STATUS_OK);
         }
         return true;
@@ -701,7 +748,7 @@ struct Presenter {
             BindLocalCallbacks();
             pane.address->root.Visibility(Microsoft::UI::Xaml::Visibility::Visible);
             pane.address->navigation->Apply({}, true);
-            pane.address->root.Margin({8, 4, 8, 4});
+            pane.address->root.Margin({0, 0, 0, 0});
             pane.address->toolbarSurface.Visibility(Microsoft::UI::Xaml::Visibility::Visible);
             pane.address->navigation->StartupLayout(toolbarPreview);
             editor = true;
@@ -760,6 +807,16 @@ struct Presenter {
             }
             tabs.push_back({row.presentation, titles.back().c_str(), 1});
             if (row.selected) selected = row.presentation;
+        }
+        // A retired draft whose browser row takes its place keeps its TabViewItem.
+        {
+            std::vector<uint32_t> removed, added;
+            for (auto const& [id, row] : pane.strip->rows)
+                if (!nextDrafts.contains(id) && !nextBrowsers.contains(id) && drafts.contains(id))
+                    removed.push_back(id);
+            for (auto const& [id, browser] : nextBrowsers)
+                if (!pane.strip->rows.contains(id)) added.push_back(id);
+            if (removed.size() == 1 && added.size() == 1) ReuseRow(removed[0], added[0]);
         }
         // Keep the retained TabView collection source. Clearing its layout flag
         // does not detach ItemsSource; direct TabItems removal then throws.
