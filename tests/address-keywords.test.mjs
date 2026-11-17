@@ -59,3 +59,13 @@ test('omnibox rejects invisible, replaced-document and readonly results',()=>{
   assert.equal(f.s.activate(2,'r'),'stale');assert.equal(f.calls.length,0);
  }
 });
+
+test('legacy refusals record which check failed',()=>{
+ for(const [mutate,check] of [[f=>f.s.nativeOpen=false,'not-open'],[f=>f.s.input.inputField.value='new','input'],
+  [f=>f.s.active.revision=9,'revision'],[f=>f.s.active.page='other','page'],[f=>f.s.input.readOnly=true,'keyword-document'],
+  [f=>{f.s.active=null;},'no-query']]){
+  const f=fixture();mutate(f);f.s.staleCheck=null;
+  assert.equal(f.s.activate(2,'r',{}),'stale');
+  assert.equal(f.s.staleCheck,check);
+ }
+});

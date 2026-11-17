@@ -35,7 +35,8 @@ function fixture() {
     addressAvailable() {
       return !window.PrivateBrowsingUtils.isWindowPrivate(window) || prefs.get("fenn.winui.address.private") !== false;
     },
-    recordAddressFallback(reason) {calls.push(["fallback-reason",reason]);},
+    recordAddressFallback(reason,{surface="address"}={}) {calls.push(["fallback-reason",reason]);calls.push(["fallback-surface",surface]);},
+    logFallback(surface,reason,state) {calls.push(["fallback-log",surface,reason,state]);},
     addressFallback(reason) {calls.push(["fallback"]); this.recordAddressFallback(reason); toolbar.restore();}};
   const window = {document:{documentElement:root,querySelectorAll:()=>[...elements.values()],createElementNS:element,getElementById:id=>elements.get(id)},
     docShell:{outerWindowID:1},
@@ -118,6 +119,8 @@ test("undersized layout records one handoff until native hosting succeeds again"
   f.toolbar.bounds=bounds;assert.equal(f.toolbar.update(),true);
   f.toolbar.bounds=()=>({x:0,y:0,width:100,height:32});f.toolbar.update();
   assert.equal(f.calls.filter(c=>c[0]==="fallback-reason").length,2);
+  assert.deepEqual(f.calls.filter(c=>c[0]==="fallback-surface").map(c=>c[1]),["navigation-toolbar","navigation-toolbar"]);
+  assert.deepEqual(f.calls.filter(c=>c[0]==="fallback-log"),[["fallback-log","navigation-toolbar","toolbar-insufficient-space","restored"]]);
 });
 
 test("layout and preference fallback detach only the address host", () => {
@@ -605,4 +608,34 @@ test("late toolbar stylesheet wakes publication and detaches on close", () => {
   assert.equal(invalidations, 1);
   f.toolbar.close();
   assert.equal(f.toolbar.link.onload, null);
+});
+
+test("a new window's unlaid-out row waits for layout instead of handing the address to Firefox", () => {
+  const f = fixture();
+  let now = 1000;
+  const realPerformance = f.window.performance;
+  f.window.performance = {now: () => now};
+  try {
+    const bounds = f.toolbar.bounds.bind(f.toolbar);
+    f.toolbar.bounds = () => ({x: 0, y: 0, width: 1087, height: 0});
+    assert.equal(f.toolbar.update(), null, "not laid out yet");
+    now += 500;
+    assert.equal(f.toolbar.update(), null);
+    assert.equal(f.calls.filter(c => c[0] === "fallback-reason").length, 0, "no fallback while waiting");
+    f.toolbar.bounds = bounds;
+    assert.equal(f.toolbar.update(), true, "the laid-out row is hosted");
+    f.toolbar.bounds = () => ({x: 0, y: 0, width: 1087, height: 0});
+    f.toolbar.active = true;
+    assert.equal(f.toolbar.update(), false, "an active row that loses its size still falls back");
+    assert.deepEqual(f.calls.filter(c => c[0] === "fallback-reason").map(c => c[1]), ["toolbar-insufficient-space"]);
+    f.toolbar.active = false;
+    f.toolbar.fallbackReason = null;
+    f.toolbar.layoutPendingSince = null;
+    assert.equal(f.toolbar.update(), null);
+    now += 1000;
+    assert.equal(f.toolbar.update(), false, "a row that never lays out falls back after the wait");
+    assert.equal(f.calls.filter(c => c[0] === "fallback-reason").length, 2);
+  } finally {
+    f.window.performance = realPerformance;
+  }
 });
