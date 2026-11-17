@@ -50,7 +50,13 @@ struct NativeAddress {
     NativeBookmarksToolbar bookmarksToolbar;
     Microsoft::UI::Xaml::Data::BindingBase toolbarCorners{nullptr}, newTabCorners{nullptr};
     bool roundedNewTab{};
+    // The stock text-field fill behind the otherwise transparent editor, shown
+    // only on the native new-tab page.
+    Microsoft::UI::Xaml::Controls::Border fieldBacking{nullptr};
     void SetNewTabCorners(bool enabled) {
+        if (fieldBacking)
+            fieldBacking.Visibility(enabled ? Microsoft::UI::Xaml::Visibility::Visible
+                                            : Microsoft::UI::Xaml::Visibility::Collapsed);
         if (roundedNewTab == enabled) return;
         roundedNewTab = enabled;
         toolbarSurface.SetBinding(Microsoft::UI::Xaml::Controls::Grid::CornerRadiusProperty(),
@@ -1405,6 +1411,16 @@ struct NativeAddress {
         // Keep logical tab order left-to-right while painting the editor
         // behind the embedded controls.
         Canvas::SetZIndex(field, -1);
+        // Live stock text-field fill and elevation outline under the
+        // transparent field; its hover and focused visuals paint over it.
+        fieldBacking =
+            Markup::XamlReader::Load(
+                LR"(<Border xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Background="{ThemeResource TextControlBackground}" BorderBrush="{ThemeResource TextControlBorderBrush}" BorderThickness="{ThemeResource TextControlBorderThemeThickness}" CornerRadius="{ThemeResource ControlCornerRadius}" IsHitTestVisible="False"/>)")
+                .as<Border>();
+        fieldBacking.Visibility(newTab.enabled ? Visibility::Visible : Visibility::Collapsed);
+        Grid::SetColumnSpan(fieldBacking, 5);
+        Canvas::SetZIndex(fieldBacking, -2);
+        header.Children().Append(fieldBacking);
         header.Children().Append(omnibarLeft.panel);
         header.Children().Append(mode.button);
         header.Children().Append(field);
