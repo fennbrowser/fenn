@@ -700,7 +700,7 @@ void Pump() {
                 RECT client{};
                 GetClientRect(shell, &client);
                 Shape(shell, client, {}, {});
-                ShowWindow(shell, SW_SHOWNORMAL);
+                NativeWindowHost::ShowRequestingForeground(shell, SW_SHOWNORMAL);
             }
         } else if (status != SHELL_STATUS_OK && status != SHELL_STATUS_REJECTED)
             connection->Break();
