@@ -99,9 +99,10 @@ struct NativeAddress {
         if (Canvas::GetLeft(root) != left) Canvas::SetLeft(root, left);
         if (Canvas::GetTop(root) != top) Canvas::SetTop(root, top);
         const bool animate = std::exchange(animateEditorPlacement, false);
+        // A focused editor never travels: it appears focused only in its final place.
         if (animate && newTab.enabled && root.IsLoaded() && std::isfinite(oldLeft) && std::isfinite(oldTop) &&
-            !HasActiveComposition() && !popup.IsOpen() &&
-            Windows::UI::ViewManagement::UISettings().AnimationsEnabled()) {
+            field.FocusState() == Microsoft::UI::Xaml::FocusState::Unfocused && !HasActiveComposition() &&
+            !popup.IsOpen() && Windows::UI::ViewManagement::UISettings().AnimationsEnabled()) {
             using namespace Microsoft::UI::Xaml;
             editorMotion = Media::Animation::Storyboard();
             for (auto const& entry : {std::pair{L"X", oldLeft - left}, std::pair{L"Y", oldTop - top}}) {

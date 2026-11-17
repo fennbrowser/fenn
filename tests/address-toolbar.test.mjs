@@ -182,6 +182,20 @@ test("focus restoration is independent of suggestion visibility", () => {
   assert.ok(f.calls.some(c=>c[0]==="firefox-focus"));
 });
 
+test("focus publishes pending new-tab placement before the editor takes focus", () => {
+  const f=fixture(); f.toolbar.update(); f.toolbar.activate();
+  f.owner.addressDirty=true;
+  f.owner.newTabPage={focusEntered() {f.calls.push(["focus-entered"]);}};
+  f.owner.publish=() => {f.owner.addressDirty=false; f.calls.push(["publish"]);};
+  f.calls.length=0;
+  f.toolbar.focus(false);
+  const order=f.calls.map(c=>c[0]==="host" && c[6]===true ? "focus" : c[0]).filter(k=>["focus-entered","publish","focus"].includes(k));
+  assert.deepEqual(order,["focus-entered","publish","focus"]);
+  f.calls.length=0;
+  f.toolbar.focus(false);
+  assert.ok(!f.calls.some(c=>c[0]==="publish"),"a clean address is not republished");
+});
+
 test("restoring Gecko widget focus does not reenter an already owned native field", () => {
   const f=fixture(); f.toolbar.update(); f.toolbar.activate(); f.toolbar.focus(false);
   f.calls.length=0;
