@@ -4,11 +4,14 @@ import test from "node:test";
 import vm from "node:vm";
 
 function fixture(options={}) {
-  const source=readFileSync(new URL("../upstream/firefox/browser/base/content/WinUINewTabPage.sys.mjs",import.meta.url),"utf8")
-    .replace(/^import\b[^;]*;$/m,"")
+  // The real Home lists module, in the same script, over a stubbed Places.
+  const lists=readFileSync(new URL("../upstream/firefox/browser/base/content/WinUIHomeLists.sys.mjs",import.meta.url),"utf8")
+    .replace(/^export (const|function|class) /gm,"$1 ");
+  const source=lists+"\n"+readFileSync(new URL("../upstream/firefox/browser/base/content/WinUINewTabPage.sys.mjs",import.meta.url),"utf8")
+    .replace(/^import\b[^;]*;$/gm,"")
     .replace("export class WinUINewTabPage","this.WinUINewTabPage = class WinUINewTabPage")
     .replace(/^export (async function|function) /gm,"$1 ");
-  const attributes=new Set(),prefs=new Map([["fenn.winui.newtab.enabled",true]]),opened=[];
+  const attributes=new Set(),prefs=new Map([["fenn.winui.newtab.enabled",true]]),opened=[],windowTimers=[],organizer=[];
   const loadFlags={STATE_START:1,STATE_IS_NETWORK:2,STATE_STOP:4};
   const element={setAttribute:k=>attributes.add(k),removeAttribute:k=>attributes.delete(k)};
   const browser={currentURI:{spec:"about:newtab"},webProgress:{isLoadingDocument:false},
@@ -20,16 +23,23 @@ function fixture(options={}) {
     addEventListener(){},removeEventListener(){},MutationObserver:class {observe(){}disconnect(){}},
     gDialogBox:{isOpen:false},gBrowser:{selectedBrowser:browser,browsers:[browser],selectedTab:{label:"New Tab"},getIcon:()=>options.icon||"",
       tabContainer:{addEventListener(){},removeEventListener(){}},addTabsProgressListener(){},removeTabsProgressListener(){}},
-    openTrustedLinkIn:(...args)=>opened.push(args)};
+    openTrustedLinkIn:(...args)=>opened.push(args),
+    setTimeout:callback=>{windowTimers.push(callback);return windowTimers.length;},clearTimeout(){},
+    PlacesCommandHook:{showPlacesOrganizer:view=>organizer.push(view)}};
   const owner={addressToolbar:{active:true},addressSession:{sessionId:"session-1"},invalidateAddress(){},
     faviconCache:new Map(options.favicons||[]),
     localization:()=>({formatValueSync:id=>id})};
   const files=new Map(Object.entries(options.files||{})),timers=[];let uuid=0;
-  const context=vm.createContext({authorizeNewTabWindow(){},ChromeUtils:{registerWindowActor(){},importESModule:()=>({AboutNewTab:about,BrowserUtils:{whereToOpenLink:e=>e.ctrlKey?"tab":"current"},NewTabPagePreloading:{removePreloadedBrowser(){}},
+  const history=options.history||[],bookmarks=options.bookmarks||[],placesListeners=[];
+  const places={observers:{addListener:(types,listener)=>placesListeners.push(listener),removeListener(){}},
+    history:{getNewQuery:()=>({}),getNewQueryOptions:()=>({}),executeQuery:()=>({root:{containerOpen:false,
+      get childCount(){return history.length;},getChild:i=>history[i]}})},
+    bookmarks:{getRecent:async count=>bookmarks.slice(0,count),fetch:async guid=>bookmarks.find(b=>b.guid===guid)||null}};
+  const context=vm.createContext({URL,authorizeNewTabWindow(){},ChromeUtils:{registerWindowActor(){},importESModule:()=>({PlacesUtils:places,AboutNewTab:about,BrowserUtils:{whereToOpenLink:e=>e.ctrlKey?"tab":"current"},NewTabPagePreloading:{removePreloadedBrowser(){}},
       PrivateBrowsingUtils:{permanentPrivateBrowsing:false},setTimeout:callback=>timers.push(callback)})},
     Services:{prefs:{getBoolPref:(key,fallback)=>prefs.get(key)??fallback,getIntPref:(key,fallback)=>prefs.get(key)??fallback,addObserver(){},removeObserver(){}},
-      obs:{addObserver(){},removeObserver(){}},env:{get:()=>""},locale:{appLocaleAsBCP47:"en-US"},uuid:{generateUUID:()=>`{0000000${++uuid}-0000-4000-8000-000000000000}`}},
-    Ci:{nsIWebProgressListener:loadFlags},console,
+      obs:{addObserver(){},removeObserver(){}},env:{get:()=>""},locale:{appLocaleAsBCP47:"en-US",appLocalesAsBCP47:["en-US"]},uuid:{generateUUID:()=>`{0000000${++uuid}-0000-4000-8000-000000000000}`}},
+    Ci:{nsIWebProgressListener:loadFlags,nsINavHistoryQueryOptions:{QUERY_TYPE_HISTORY:0,SORT_BY_DATE_DESCENDING:4,RESULTS_AS_URI:0}},console,
     ...(options.io?{IOUtils:{
       readJSON:async path=>{if(!files.has(path))throw new Error("missing");return JSON.parse(files.get(path));},
       writeJSON:async(path,data)=>{files.set(path,JSON.stringify(data));}},
@@ -37,7 +47,8 @@ function fixture(options={}) {
   vm.runInContext(source,context);
   const model=new context.WinUINewTabPage(window,owner);model.loadImage=()=>{};
   const action=id=>({version:1,command:"newtab-shortcut",id,session:"session-1",modifiers:0});
-  return {model,window,browser,about,owner,prefs,attributes,opened,action,loadFlags,context,files,timers};
+  return {model,window,browser,about,owner,prefs,attributes,opened,action,loadFlags,context,files,timers,
+    history,bookmarks,placesListeners,windowTimers,organizer};
 }
 
 function openPending(f) {
@@ -231,15 +242,18 @@ test("bundled shortcut artwork replaces history misses without replacing actions
   const site={url:"https://example.com/",title:"Example",tippyTopIcon:"chrome://activity-stream/content/data/example.png"};
   f.about.getTopSites=()=>[site];f.model.loadImage=(...args)=>calls.push(args);
   const first=f.model.snapshot();
-  assert.equal(calls[0][2],site.tippyTopIcon);
-  assert.equal(calls[1][0],"chrome://branding/content/icon128.png");
+  assert.equal(calls[0][1],site.tippyTopIcon);
+  assert.equal(calls.length,1);
+  assert.equal(first.image,undefined);
+  assert.equal(JSON.stringify(first.greetings),JSON.stringify({morning:"winui-newtab-greeting-morning",
+    afternoon:"winui-newtab-greeting-afternoon",evening:"winui-newtab-greeting-evening"}));
   const pixels={width:32,height:32,pixels:"00"};f.model.images.set(site.tippyTopIcon,pixels);
   const second=f.model.snapshot();
   assert.equal(second.shortcuts[0].id,first.shortcuts[0].id);
   assert.equal(second.shortcuts[0].image,pixels);
   site.tippyTopIcon="https://unrequested.example/icon.png";
   assert.equal(f.model.snapshot().shortcuts[0].image,null);
-  assert.equal(calls.at(-2)[2],"");
+  assert.equal(calls.at(-1)[1],"");
 });
 
 
@@ -369,6 +383,10 @@ test("the cache carries the default tab face and empty-field address for the she
   assert.deepEqual(presentation.tab,{title:"New Tab",image:icon});
   assert.deepEqual(presentation.address,{placeholder:"Search with Engine",mode:{image:engine,label:"Engine"}});
   assert.equal(JSON.stringify(presentation).includes("chrome:"),false);
+  assert.equal(presentation.greetings.afternoon,"winui-newtab-greeting-afternoon");
+  assert.equal(presentation.subline,"winui-newtab-subline");
+  assert.equal(presentation.shortcutsEdit,"winui-newtab-shortcuts-edit");
+  assert.equal("image" in presentation,false);
   assert.equal(targets.tabIcon,"chrome://branding/content/icon32.png");
   // A fresh session uses that face for its claimed startup tab until Firefox decodes its own.
   const g=fixture({io:true,files:{"P/fenn-startup-newtab.json":JSON.stringify(presentation),
@@ -388,4 +406,105 @@ test("the cache carries the default tab face and empty-field address for the she
   const other={text:"typed",modes:{buttonLabel:"Other"}};
   g.model.noteAddress(other);
   assert.equal(other.modes.image,undefined);
+});
+
+const settle=()=>new Promise(resolve=>setTimeout(resolve,10));
+const visit=(uri,title,minutesAgo)=>({uri,title,time:(Date.now()-minutesAgo*60000)*1000});
+const mark=(guid,url,title)=>({guid,url:new URL(url),title,dateAdded:new Date(Date.now()-3600000)});
+
+test("Home lists publish recent http(s) history and bookmarks as opaque rows",async()=>{
+  const f=fixture({history:[visit("https://www.example.com/a","A",5),visit("about:config","Config",6),
+      visit("https://www.example.com/a","A again",7),visit("https://b.example/","",8)],
+    bookmarks:[mark("g1","https://saved.example/x","Saved X"),mark("g2","javascript:void(0)","Script")]});
+  const first=f.model.snapshot();
+  assert.equal(first.lists.length,2);
+  assert.equal(first.lists[0].loading,true);
+  assert.equal(first.lists[0].menu,"history");assert.equal(first.lists[1].menu,"bookmarks");
+  await settle();
+  const ready=f.model.snapshot();
+  const [recent,saved]=ready.lists;
+  assert.equal(recent.loading,false);
+  assert.equal(JSON.stringify(recent.rows.map(r=>[r.label,r.detail])),JSON.stringify([["A","example.com"],["https://b.example/","b.example"]]));
+  assert.equal(recent.rows[0].caption,"5 min. ago");
+  assert.equal(JSON.stringify(saved.rows.map(r=>r.label)),JSON.stringify(["Saved X"]));
+  for (const row of [...recent.rows,...saved.rows]) {
+    assert.match(row.id,/^[rs][0-9a-f]{32}$/);
+    assert.equal("url" in row || "guid" in row,false);
+  }
+});
+
+test("Home list rows open through Firefox and titles fall back to the Library",async()=>{
+  const f=fixture({history:[visit("https://a.example/","A",1)],bookmarks:[mark("g1","https://saved.example/","Saved")]});
+  f.model.snapshot();await settle();
+  const [recent,saved]=f.model.snapshot().lists;
+  assert.equal(f.model.execute(f.action(recent.rows[0].id)),1);
+  assert.equal(f.opened.at(-1)[0],"https://a.example/");
+  assert.equal(f.model.execute(f.action(saved.rows[0].id)),1);await settle();
+  assert.equal(f.opened.at(-1)[0],"https://saved.example/");
+  // A bookmark changed since publication is not opened.
+  f.bookmarks[0].url=new URL("https://moved.example/");
+  const count=f.opened.length;
+  assert.equal(f.model.execute(f.action(saved.rows[0].id)),1);await settle();
+  assert.equal(f.opened.length,count);
+  assert.equal(f.model.execute(f.action("r"+"0".repeat(32))),2);
+  assert.equal(f.model.execute(f.action(recent.more)),1);
+  assert.equal(f.model.execute(f.action(saved.more)),1);
+  assert.equal(JSON.stringify(f.organizer),JSON.stringify(["History","AllBookmarks"]));
+});
+
+test("Home lists reload only while presented, except after a removal",async()=>{
+  const f=fixture({history:[visit("https://a.example/","A",1)]});
+  f.model.snapshot();await settle();
+  f.prefs.set("fenn.winui.newtab.enabled",false);f.model.snapshot();
+  f.placesListeners[0]([{type:"page-visited"}]);
+  assert.equal(f.windowTimers.length,0);
+  f.placesListeners[0]([{type:"page-removed"}]);
+  assert.equal(f.windowTimers.length,1);
+});
+
+test("the startup cache keeps Home rows without times and drops them on removal",async()=>{
+  const f=fixture({io:true,history:[visit("https://a.example/","A",1)],bookmarks:[mark("g1","https://saved.example/","Saved")]});
+  f.model.snapshot();await settle();f.model.snapshot();
+  f.timers.shift()();await settle();
+  const presentation=JSON.parse(f.files.get("P/fenn-startup-newtab.json"));
+  const targets=JSON.parse(f.files.get("P/fenn-startup-newtab-targets.json")).targets;
+  const [recent,saved]=presentation.lists;
+  assert.equal(recent.rows.length,1);assert.equal(recent.rows[0].caption,"");assert.equal(recent.loading,false);
+  assert.equal(targets[recent.rows[0].id],"https://a.example/");
+  assert.equal(targets[saved.rows[0].id],"https://saved.example/");
+  assert.equal(JSON.stringify(presentation).includes("https://"),false);
+  // The next session presents and opens the cached rows until its own lists load.
+  const g=fixture({io:true,files:Object.fromEntries(f.files)});
+  await g.context.loadStartupTargets();
+  const cached=g.model.snapshot().lists;
+  assert.equal(cached[0].rows[0].id,recent.rows[0].id);assert.equal(cached[0].loading,false);
+  assert.equal(g.model.execute(g.action(recent.rows[0].id)),1);
+  assert.equal(g.opened.at(-1)[0],"https://a.example/");
+  // A removal while Home is not presented scrubs both files.
+  g.prefs.set("fenn.winui.newtab.enabled",false);g.model.snapshot();
+  g.placesListeners[0]([{type:"history-cleared"}]);g.windowTimers.shift()();await settle();await settle();
+  assert.equal("lists" in JSON.parse(g.files.get("P/fenn-startup-newtab.json")),false);
+  const left=JSON.parse(g.files.get("P/fenn-startup-newtab-targets.json")).targets;
+  assert.equal(Object.keys(left).some(id=>/^[rs][0-9a-f]{32}$/.test(id)),false);
+});
+
+test("Recent rows are not cached when history is cleared at shutdown",async()=>{
+  const f=fixture({io:true,history:[visit("https://a.example/","A",1)],bookmarks:[mark("g1","https://saved.example/","Saved")]});
+  f.prefs.set("privacy.sanitize.sanitizeOnShutdown",true);
+  f.model.snapshot();await settle();f.model.snapshot();
+  f.timers.shift()();await settle();
+  const [recent,saved]=JSON.parse(f.files.get("P/fenn-startup-newtab.json")).lists;
+  assert.equal(recent.rows.length,0);assert.equal(saved.rows.length,1);
+});
+
+test("Home publishes its subline, Edit label and empty states, and accepts the Edit placeholder",async()=>{
+  const f=fixture();
+  const first=f.model.snapshot();
+  assert.equal(first.subline,"winui-newtab-subline");
+  assert.equal(first.shortcutsEdit,"winui-newtab-shortcuts-edit");
+  assert.equal(first.lists[0].emptyTitle,"winui-newtab-recent-empty-title");
+  assert.equal(first.lists[1].empty,"winui-newtab-saved-empty");
+  const count=f.opened.length;
+  assert.equal(f.model.execute(f.action("shortcutsedit")),1);
+  assert.equal(f.opened.length,count);
 });
