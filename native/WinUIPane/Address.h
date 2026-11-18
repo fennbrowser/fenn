@@ -53,7 +53,21 @@ struct NativeAddress {
     // The stock text-field fill behind the otherwise transparent editor, shown
     // only on the native new-tab page.
     Microsoft::UI::Xaml::Controls::Border fieldBacking{nullptr};
+    // Home shows the field 40 DIP tall (the toolbar's is 32) with the same text
+    // size: only its minimum height and vertical text inset change.
+    static constexpr double kHomeFieldHeight = 40;
+    float fieldInsetY = 4;
+    void SetHomeFieldSize(bool home) {
+        const float inset = home ? 8.0f : 4.0f;
+        if (!field || fieldInsetY == inset) return;
+        fieldInsetY = inset;
+        field.MinHeight(home ? kHomeFieldHeight : 32);
+        auto padding = field.Padding();
+        field.Padding({padding.Left, inset, padding.Right, inset});
+        formattedValue.Refresh(field, EditorOwned() || composing);
+    }
     void SetNewTabCorners(bool enabled) {
+        SetHomeFieldSize(enabled);
         if (fieldBacking)
             fieldBacking.Visibility(enabled ? Microsoft::UI::Xaml::Visibility::Visible
                                             : Microsoft::UI::Xaml::Visibility::Collapsed);
@@ -87,11 +101,22 @@ struct NativeAddress {
         auto editorVisual = Microsoft::UI::Xaml::Hosting::ElementCompositionPreview::GetElementVisual(root);
         editorVisual.Properties().InsertScalar(L"FollowToolbarMotion", newTab.enabled ? 0.f : 1.f);
         double width = (std::max)(0.0, addressSlot.ActualWidth() - 16);
-        double left = point.X + 8, top = point.Y + 4;
+        double left = point.X + 8, top = point.Y + 4, column = width;
         if (newTab.enabled) {
-            width = (std::min)(600.0, (std::max)(0.0, toolbarRoot.ActualWidth() - 48));
-            left = (toolbarRoot.ActualWidth() - width) / 2;
-            top = (std::max)(224.0, (toolbarRoot.ActualHeight() - 40) * .38);
+            // Home: a centred content column. Greeting, subline, editor,
+            // Shortcuts and cards form one group, centred vertically below the
+            // 40-DIP toolbar so spare space splits evenly above and below it;
+            // never closer to the toolbar than 32 DIP. A group too tall to fit
+            // scrolls below the editor instead.
+            column = (std::min)(1000.0, (std::max)(0.0, toolbarRoot.ActualWidth() - 48));
+            width = (std::min)(720.0, column);
+            left = (toolbarRoot.ActualWidth() - column) / 2;
+            constexpr double toolbar = 40;
+            const double block = newTab.LayoutBlock(column);
+            const double group = NativeNewTabPage::kHeroAbove + kHomeFieldHeight +
+                                 (block > 0 ? NativeNewTabPage::kContentGap + block : 0);
+            const double spare = toolbarRoot.ActualHeight() - toolbar - group;
+            top = toolbar + (std::max)(32.0, spare / 2) + NativeNewTabPage::kHeroAbove;
         }
         if (root.Width() == width && Canvas::GetLeft(root) == left && Canvas::GetTop(root) == top &&
             editorLayoutHeight == toolbarRoot.ActualHeight())
@@ -100,7 +125,7 @@ struct NativeAddress {
         const double oldLeft = Canvas::GetLeft(root) + editorTranslation.X(),
                      oldTop = Canvas::GetTop(root) + editorTranslation.Y();
         StopEditorMotion();
-        if (newTab.enabled) newTab.Arrange(toolbarRoot.ActualWidth(), toolbarRoot.ActualHeight(), top, width);
+        if (newTab.enabled) newTab.Arrange(toolbarRoot.ActualHeight(), top, kHomeFieldHeight, left, column);
         if (root.Width() != width) root.Width(width);
         if (Canvas::GetLeft(root) != left) Canvas::SetLeft(root, left);
         if (Canvas::GetTop(root) != top) Canvas::SetTop(root, top);
@@ -1492,8 +1517,8 @@ struct NativeAddress {
                            : 0.0;
             };
             const float textGap = mode.button.Visibility() == Visibility::Visible ? 2.0f : 8.0f;
-            field.Padding({float(textGap + width(omnibarLeft.panel) + width(mode.button)), 4,
-                           float(8 + width(mode.exit) + width(trailingActions)), 4});
+            field.Padding({float(textGap + width(omnibarLeft.panel) + width(mode.button)), fieldInsetY,
+                           float(8 + width(mode.exit) + width(trailingActions)), fieldInsetY});
             formattedValue.Refresh(field, EditorOwned() || composing);
         };
         for (auto element : {omnibarLeft.panel.as<FrameworkElement>(), mode.button.as<FrameworkElement>(),
@@ -1531,6 +1556,13 @@ struct NativeAddress {
         toolbarRoot.Children().Append(toolbarRow);
         addressLayer = Canvas();
         newTab.Create(addressLayer);
+        // A change in the content's height (shortcuts wrapping, cards
+        // appearing) re-centres the whole Home group.
+        newTab.relayout = [this, alive = std::weak_ptr<int>(lifetime)] {
+            if (alive.expired() || !newTab.enabled) return;
+            editorLayoutHeight = -1;
+            ArrangeEditor();
+        };
         addressLayer.Children().InsertAt(1, root);
         toolbarRoot.Children().Append(addressLayer);
         {
@@ -1590,7 +1622,7 @@ struct NativeAddress {
         // shift the visible editor above the navigation buttons' center.
         root.Spacing(0);
         field.MinHeight(32);
-        field.Padding({8, 4, 8, 4});
+        field.Padding({8, fieldInsetY, 8, fieldInsetY});
         popupContent = StackPanel();
         popupContent.Spacing(4);
         popupContent.Children().Append(suggestions.list);

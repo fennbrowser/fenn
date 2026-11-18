@@ -29,6 +29,9 @@ struct NativeProductMenu {
     Button button{nullptr};
     Button anchor{nullptr};
     winrt::hstring rootId;
+    // Align the flyout with the anchor's start edge (Home's card titles) rather
+    // than the end edge a toolbar button uses.
+    bool alignStart{};
     Microsoft::UI::Xaml::Controls::MenuFlyout flyout{nullptr};
     Object model;
     winrt::hstring pendingRequest;
@@ -232,11 +235,12 @@ struct NativeProductMenu {
         updateItem = nullptr;
         anchor = nullptr;
         rootId = L"";
+        alignStart = false;
     }
 
     // Reuse the same publication, refresh handshake and command routing when a
     // toolbar button opens one of the product menu's submenus directly.
-    void OpenFrom(Button const& source, winrt::hstring const& root = L"") {
+    void OpenFrom(Button const& source, winrt::hstring const& root = L"", bool startAligned = false) {
         if (anchor == source && rootId == root && (!pendingRequest.empty() || (flyout && flyout.IsOpen()))) {
             Close();
             return;
@@ -244,6 +248,7 @@ struct NativeProductMenu {
         Close();
         anchor = source;
         rootId = root;
+        alignStart = startAligned;
         Open();
     }
 
@@ -529,7 +534,8 @@ struct NativeProductMenu {
                 args.Cancel(true);
             }
         });
-        const bool alignRight = (source.FlowDirection() == FlowDirection::RightToLeft) == rootId.empty();
+        const bool alignRight =
+            (source.FlowDirection() == FlowDirection::RightToLeft) == (rootId.empty() || alignStart);
         flyout.Placement(alignRight ? Primitives::FlyoutPlacementMode::BottomEdgeAlignedRight
                                     : Primitives::FlyoutPlacementMode::BottomEdgeAlignedLeft);
         Fill(flyout.Items(), items);
