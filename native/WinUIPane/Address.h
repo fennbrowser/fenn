@@ -89,7 +89,9 @@ struct NativeAddress {
         editorTranslation.Y(0);
     }
     std::function<void()> presentationChanged;
-    void ArrangeEditor() {
+    // `presenting` only from PresentNewTab, outside any layout pass; never
+    // from LayoutUpdated (see NativeNewTabPage::LayoutBlock).
+    void ArrangeEditor(bool presenting = false) {
         using namespace Microsoft::UI::Xaml::Controls;
         if (!addressSlot || !addressLayer || !addressSlot.XamlRoot()) return;
         // The editor is in a separate canvas. Its layout follows the slot's
@@ -112,11 +114,15 @@ struct NativeAddress {
             width = (std::min)(720.0, column);
             left = (toolbarRoot.ActualWidth() - column) / 2;
             constexpr double toolbar = 40;
-            const double block = newTab.LayoutBlock(column);
+            const double block = newTab.LayoutBlock(column, presenting);
             const double group = NativeNewTabPage::kHeroAbove + kHomeFieldHeight +
                                  (block > 0 ? NativeNewTabPage::kContentGap + block : 0);
             const double spare = toolbarRoot.ActualHeight() - toolbar - group;
             top = toolbar + (std::max)(32.0, spare / 2) + NativeNewTabPage::kHeroAbove;
+            // Every pass: the column can change while the editor stays put
+            // (windows 768-1048 DIP wide keep a 720-DIP editor at left 24).
+            // Arrange writes only what changed.
+            newTab.Arrange(toolbarRoot.ActualHeight(), top, kHomeFieldHeight, left, column);
         }
         if (root.Width() == width && Canvas::GetLeft(root) == left && Canvas::GetTop(root) == top &&
             editorLayoutHeight == toolbarRoot.ActualHeight())
@@ -125,7 +131,6 @@ struct NativeAddress {
         const double oldLeft = Canvas::GetLeft(root) + editorTranslation.X(),
                      oldTop = Canvas::GetTop(root) + editorTranslation.Y();
         StopEditorMotion();
-        if (newTab.enabled) newTab.Arrange(toolbarRoot.ActualHeight(), top, kHomeFieldHeight, left, column);
         if (root.Width() != width) root.Width(width);
         if (Canvas::GetLeft(root) != left) Canvas::SetLeft(root, left);
         if (Canvas::GetTop(root) != top) Canvas::SetTop(root, top);
@@ -1557,12 +1562,8 @@ struct NativeAddress {
         addressLayer = Canvas();
         newTab.Create(addressLayer);
         // A change in the content's height (shortcuts wrapping, cards
-        // appearing) re-centres the whole Home group.
-        newTab.relayout = [this, alive = std::weak_ptr<int>(lifetime)] {
-            if (alive.expired() || !newTab.enabled) return;
-            editorLayoutHeight = -1;
-            ArrangeEditor();
-        };
+        // appearing) re-centres the whole Home group: the layout pass that
+        // changes it raises LayoutUpdated, which runs ArrangeEditor.
         addressLayer.Children().InsertAt(1, root);
         toolbarRoot.Children().Append(addressLayer);
         {
@@ -1667,7 +1668,7 @@ struct NativeAddress {
         toolbarSurface.BorderThickness(newTab.enabled ? Microsoft::UI::Xaml::Thickness{}
                                                       : Microsoft::UI::Xaml::Thickness{0, 0, 0, 1});
         if (presentationChanged) presentationChanged();
-        ArrangeEditor();
+        ArrangeEditor(true);
     }
     // A cached new-tab shortcut activated before Firefox connects.
     std::function<void(winrt::hstring const&)> startupShortcut;
