@@ -18,7 +18,8 @@ param(
     # Partner Center, in artifacts/msix-store. The Store signs it; it is not installable here.
     [switch]$Store,
     # Package the PGO/LTO release build (build/firefox-release, configs/mozconfig.release)
-    # in a development lane, to install and test the build that ships. -Store always does.
+    # as Fenn.DevRelease, to install and test the build that ships beside Fenn.Dev
+    # without replacing it. -Store always uses the release build.
     [switch]$ReleaseBuild,
     # Publish the signed package to the local App Installer feed (artifacts/msix-feed);
     # an installation made from the feed then updates itself from it.
@@ -34,6 +35,7 @@ if ($AdblockTrustedRoot -and -not $AdblockAssets) { throw '-AdblockTrustedRoot r
 if ($AdblockAssets -and ($Store -or $ReleaseBuild)) { throw 'Adblock test assets are development-only.' }
 if ($AdblockAssets) { $AdblockAssets = (Resolve-Path -LiteralPath $AdblockAssets).Path }
 if ($AdblockTrustedRoot) { $AdblockTrustedRoot = (Resolve-Path -LiteralPath $AdblockTrustedRoot).Path }
+if ($ReleaseBuild -and $Publish) { throw '-Publish feeds the Fenn.Dev development package only; it cannot be combined with -ReleaseBuild.' }
 if ($ReusePayload -and $RefreshPayload) { throw 'Use -ReusePayload or -RefreshPayload, not both.' }
 if ($Store -and ($RegisterInPlace -or $Unsigned -or $Publish -or $Install -or $Smoke)) {
     throw '-Store builds an upload package only; it cannot be combined with -RegisterInPlace, -Unsigned, -Publish, -Install or -Smoke.'
@@ -82,7 +84,8 @@ if ($LASTEXITCODE) { throw "MSIX generation failed: $LASTEXITCODE" }
 if (-not ($Install -or $Smoke)) { return }
 
 # The packager records what it just produced; never act on an older build's record.
-$runs = Join-Path $projectRoot $(if ($RegisterInPlace) { 'artifacts/msix-loose' } else { 'artifacts/msix-dev' })
+$runs = Join-Path $projectRoot $(if ($RegisterInPlace) { 'artifacts/msix-loose' }
+    elseif ($ReleaseBuild) { 'artifacts/msix-devrelease' } else { 'artifacts/msix-dev' })
 $record = Get-Item (Join-Path $runs 'latest.json')
 if ($record.LastWriteTime -lt $started) { throw "No new build record in $runs" }
 $latest = Get-Content $record.FullName -Raw | ConvertFrom-Json
