@@ -35,7 +35,8 @@ function fixture(options={}) {
     openTrustedLinkIn:(...args)=>opened.push(args),
     setTimeout:callback=>{windowTimers.push(callback);return windowTimers.length;},clearTimeout(){},
     PlacesCommandHook:{showPlacesOrganizer:view=>organizer.push(view)}};
-  const owner={addressToolbar:{active:true},addressSession:{sessionId:"session-1"},invalidateAddress(){},
+  const published=[];
+  const owner={addressToolbar:{active:true},publishMenu:payload=>published.push(JSON.parse(JSON.stringify(payload))),addressSession:{sessionId:"session-1"},invalidateAddress(){},
     faviconCache:new Map(options.favicons||[]),
     localization:()=>({formatValueSync:(id,args)=>args?`${id}:${JSON.stringify(args)}`:id})};
   const files=new Map(Object.entries(options.files||{})),timers=[];let uuid=0;
@@ -43,11 +44,14 @@ function fixture(options={}) {
   const places={observers:{addListener:(types,listener)=>placesListeners.push(listener),removeListener(){}},
     history:{getNewQuery:()=>({}),getNewQueryOptions:()=>({}),executeQuery:()=>({root:{containerOpen:false,
       get childCount(){return history.length;},getChild:i=>history[i]}})},
-    bookmarks:{getRecent:async count=>bookmarks.slice(0,count),fetch:async guid=>bookmarks.find(b=>b.guid===guid)||null}};
+    bookmarks:{getRecent:async count=>bookmarks.slice(0,count),fetch:async guid=>bookmarks.find(b=>b.guid===guid)||null},
+    // moz_places.preview_image_url by page URL.
+    promiseDBConnection:async()=>({executeCached:async(sql,{url})=>
+      options.previews?.[url]?[{getResultByName:()=>options.previews[url]}]:[]})};
   const context=vm.createContext({URL,Localization,authorizeNewTabWindow(){},ChromeUtils:{registerWindowActor(){},importESModule:()=>({PlacesUtils:places,AboutNewTab:about,
       actionTypes:{TOP_SITES_PIN:"TOP_SITES_PIN",TOP_SITES_UNPIN:"TOP_SITES_UNPIN",BLOCK_URL:"BLOCK_URL"},BrowserUtils:{whereToOpenLink:e=>e.ctrlKey?"tab":"current"},NewTabPagePreloading:{removePreloadedBrowser(){}},
       PrivateBrowsingUtils:{permanentPrivateBrowsing:false},setTimeout:callback=>timers.push(callback)})},
-    Services:{prefs:{getBoolPref:(key,fallback)=>prefs.get(key)??fallback,getIntPref:(key,fallback)=>prefs.get(key)??fallback,addObserver(){},removeObserver(){}},
+    Services:{prefs:{getBoolPref:(key,fallback)=>prefs.get(key)??fallback,setBoolPref:(key,value)=>prefs.set(key,value),getIntPref:(key,fallback)=>prefs.get(key)??fallback,addObserver(){},removeObserver(){}},
       obs:{addObserver(){},removeObserver(){}},env:{get:()=>""},locale:{appLocaleAsBCP47:"en-US",appLocalesAsBCP47:["en-US"]},uuid:{generateUUID:()=>`{0000000${++uuid}-0000-4000-8000-000000000000}`}},
     Ci:{nsIWebProgressListener:loadFlags,nsINavHistoryQueryOptions:{QUERY_TYPE_HISTORY:0,SORT_BY_DATE_DESCENDING:4,RESULTS_AS_URI:0}},console,
     ...(options.io?{IOUtils:{
@@ -58,7 +62,7 @@ function fixture(options={}) {
   const model=new context.WinUINewTabPage(window,owner);model.loadImage=()=>{};
   const action=id=>({version:1,command:"newtab-shortcut",id,session:"session-1",modifiers:0});
   return {model,window,browser,about,owner,prefs,attributes,opened,action,loadFlags,context,files,timers,dispatched,sites,
-    history,bookmarks,placesListeners,windowTimers,organizer};
+    history,bookmarks,placesListeners,windowTimers,organizer,published};
 }
 
 function openPending(f) {
@@ -253,16 +257,18 @@ test("bundled shortcut artwork replaces history misses without replacing actions
   f.about.getTopSites=()=>[site];f.model.loadImage=(...args)=>calls.push(args);
   const first=f.model.snapshot();
   assert.equal(calls[0][1],site.tippyTopIcon);
+  // Shortcut icons are decoded at 48 pixels.
+  assert.equal(calls[0][2],48);
   assert.equal(calls.length,1);
   assert.equal(first.image,undefined);
   assert.equal(JSON.stringify(first.greetings),JSON.stringify({morning:"winui-newtab-greeting-morning",
     afternoon:"winui-newtab-greeting-afternoon",evening:"winui-newtab-greeting-evening"}));
-  const pixels={width:32,height:32,pixels:"00"};f.model.images.set(site.tippyTopIcon,pixels);
+  const pixels={width:32,height:32,pixels:"00"};f.model.images.set("48 "+site.tippyTopIcon,pixels);
   const second=f.model.snapshot();
   assert.equal(second.shortcuts[0].id,first.shortcuts[0].id);
-  assert.equal(second.shortcuts[0].image,pixels);
+  assert.equal(f.model.imagePixels.get(second.shortcuts[0].imageId),pixels);
   site.tippyTopIcon="https://unrequested.example/icon.png";
-  assert.equal(f.model.snapshot().shortcuts[0].image,null);
+  assert.equal(f.model.snapshot().shortcuts[0].imageId,undefined);
   assert.equal(calls.at(-1)[1],"");
 });
 
@@ -351,7 +357,7 @@ test("startup handoff keeps the cached page through toolbar activation and feed 
   const first=model.snapshot();
   assert.equal(first.enabled,true);
   assert.deepEqual(first.shortcuts.map(s=>[s.id,s.label]),[["abc","Cached A"],["def","Cached B"]]);
-  assert.deepEqual(first.shortcuts[0].image,image);
+  assert.equal(JSON.stringify(model.imagePixels.get(first.shortcuts[0].imageId)),JSON.stringify(image));
   f.owner.addressToolbar.active=true;
   f.about.activityStream={store:{getState:()=>({TopSites:{initialized:true}})}};
   f.about.getTopSites=()=>[{url:"https://example.org/",title:"Live B"},{url:"https://example.com/",title:"Live A"},{url:"https://new.example/",title:"New"}];
@@ -532,7 +538,7 @@ test("shortcut editing is offered only with a loaded top-sites feed and every la
   assert.equal(fixture({store:true,missingStrings:["newtab-menu-pin"]}).model.snapshot().shortcutEditor,null);
   const f=fixture({store:true,sites:editSites()});
   const view=f.model.snapshot();
-  assert.equal(view.shortcutEditor.done,"winui-newtab-shortcuts-done");
+  assert.equal(view.editDone,"winui-newtab-shortcuts-done");
   assert.equal(view.shortcutEditor.addName,"newtab-topsites-add-shortcut-title.aria-label");
   assert.equal(view.shortcutEditor.urlPlaceholder,"newtab-topsites-url-input.placeholder");
   assert.equal(view.shortcutEditor.dismiss,"newtab-menu-dismiss");
@@ -541,7 +547,9 @@ test("shortcut editing is offered only with a loaded top-sites feed and every la
   assert.deepEqual(plain(mine.edit),{url:"https://pinned.example/",label:"Mine"});
   // Firefox's edit form starts an unlabelled site with its host name.
   assert.deepEqual(plain(frecent.edit),{url:"https://frecent.example/",label:"frecent.example"});
-  assert.match(frecent.options,/^winui-newtab-shortcut-options:.*Frecent page/);
+  // Captions follow Firefox's tiles: the custom label, else the short host name.
+  assert.equal(mine.label,"Mine");assert.equal(frecent.label,"frecent.example");
+  assert.match(frecent.options,/^winui-newtab-shortcut-options:.*frecent\.example/);
 });
 
 test("shortcut edits dispatch Firefox's top-sites actions at the feed's own slots",()=>{
@@ -583,6 +591,101 @@ test("shortcut edits are rejected without a valid session, row, document, URL or
   assert.equal(f.model.editShortcut(edit("pin",mine.id)),2);
   assert.equal(f.dispatched.length,0);
   assert.equal(fixture({sites:editSites()}).model.editShortcut(edit("save","","https://x.example/")),2);
+});
+
+test("shortcut icons prefer the curated icon, then a rich icon the feed holds, then Places",()=>{
+  const f=fixture(),calls=[];
+  const sites=[
+    {url:"https://curated.example/",hostname:"curated",tippyTopIcon:"chrome://x/curated.png",favicon:"data:image/png;base64,AA",faviconSize:96},
+    {url:"https://rich.example/",hostname:"rich",favicon:"data:image/png;base64,BB",faviconSize:180},
+    {url:"https://small.example/",hostname:"small",favicon:"data:image/png;base64,CC",faviconSize:16}];
+  f.about.getTopSites=()=>sites;f.model.loadImage=(...args)=>calls.push(args);
+  f.model.snapshot();
+  assert.deepEqual(calls.map(c=>[c[1],c[2]]),[["chrome://x/curated.png",48],["data:image/png;base64,BB",48],["",48]]);
+});
+
+test("images travel once each by ID on the publish-only channel, and again on request",()=>{
+  const f=fixture();
+  const pixels={width:48,height:48,pixels:"ab"};
+  f.model.images.set("48 https://example.com/",pixels);
+  const first=f.model.snapshot();
+  const id=first.shortcuts[0].imageId;
+  assert.match(id,/^i[0-9a-z]+$/);
+  assert.equal("image" in first.shortcuts[0],false);
+  assert.equal(f.published.length,1);
+  assert.deepEqual(f.published[0],{version:2,publishOnly:true,homeImages:{images:[{id,width:48,height:48,pixels:"ab"}]}});
+  // Unchanged images are not sent again, and keep their IDs.
+  assert.equal(f.model.snapshot().shortcuts[0].imageId,id);
+  assert.equal(f.published.length,1);
+  // The shell asks again for what it lacks.
+  assert.equal(f.model.resendImages({version:1,command:"newtab-images",ids:[id]}),1);
+  f.model.snapshot();
+  assert.equal(f.published.length,2);
+  for (const ids of [["x"],"i1",Array(65).fill("i1")])
+    assert.equal(f.model.resendImages({version:1,command:"newtab-images",ids}),2);
+});
+
+test("Recent leads with up to two rows that have preview images, and caches only the flag",async()=>{
+  const f=fixture({io:true});
+  f.model.lists.recent=[
+    {id:"r"+"1".repeat(32),url:"https://a.example/",label:"A",time:1},
+    {id:"r"+"2".repeat(32),url:"https://b.example/",label:"B",time:1,previewUrl:"https://img.example/b.jpg"},
+    {id:"r"+"3".repeat(32),url:"https://c.example/",label:"C",time:1,previewUrl:"https://img.example/c.jpg"},
+    {id:"r"+"4".repeat(32),url:"https://d.example/",label:"D",time:1,previewUrl:"https://img.example/d.jpg"}];
+  f.model.lists.saved=[];
+  const loads=[];f.model.loadPreview=url=>loads.push(url);
+  const preview={width:288,height:162,pixels:"cd"};
+  f.model.images.set("preview https://img.example/b.jpg",preview);
+  const recent=f.model.snapshot().lists[0];
+  assert.deepEqual(plain(recent.rows.map(r=>[r.label,!!r.preview])),[["B",true],["C",true],["A",false],["D",false]]);
+  assert.equal(f.model.imagePixels.get(recent.rows[0].previewId),preview);
+  assert.equal(recent.rows[1].previewId,undefined);
+  assert.deepEqual(plain(loads),["https://img.example/b.jpg","https://img.example/c.jpg"]);
+  f.timers.shift()();await new Promise(resolve=>setTimeout(resolve,10));
+  const cached=JSON.parse(f.files.get("P/fenn-startup-newtab.json")).lists[0].rows;
+  assert.deepEqual(cached.map(r=>[r.label,!!r.preview]),[["B",true],["C",true],["A",false],["D",false]]);
+  assert.equal(JSON.stringify(cached).includes("cd"),false);
+  assert.equal(JSON.stringify(cached).includes("img.example"),false);
+});
+
+test("Recent reads Firefox's saved preview image URL and keeps only http(s) ones",async()=>{
+  const f=fixture({history:[{uri:"https://a.example/",title:"A",time:1000},{uri:"https://b.example/",title:"B",time:900}],
+    previews:{"https://a.example/":"https://img.example/a.png","https://b.example/":"javascript:alert(1)"}});
+  const rows=await f.model.lists.loadRecent();
+  assert.equal(rows[0].previewUrl,"https://img.example/a.png");
+  assert.equal(rows[1].previewUrl,undefined);
+});
+
+const card=(name,hidden,extra={})=>({version:1,command:"newtab-home-card",session:"session-1",card:name,hidden,...extra});
+
+test("Home's edit mode hides and shows its cards through their preferences",()=>{
+  const f=fixture({history:[{uri:"https://visited.example/",title:"Visited",time:1}]});
+  const first=f.model.snapshot();
+  assert.equal(first.editDone,"winui-newtab-shortcuts-done");
+  assert.equal(first.lists[0].hidden,false);
+  assert.match(first.lists[0].hide,/^winui-newtab-card-hide:.*winui-newtab-recent/);
+  assert.match(first.lists[1].show,/^winui-newtab-card-show:.*winui-newtab-saved/);
+  assert.equal(f.model.setCardHidden(card("recent",true)),1);
+  assert.equal(f.prefs.get("fenn.winui.newtab.recent.enabled"),false);
+  const hidden=f.model.snapshot().lists[0];
+  // A hidden card publishes no rows and is not loading.
+  assert.equal(hidden.hidden,true);assert.equal(hidden.rows.length,0);assert.equal(hidden.loading,false);
+  assert.equal(f.model.setCardHidden(card("recent",false)),1);
+  assert.equal(f.prefs.get("fenn.winui.newtab.recent.enabled"),true);
+  for (const action of [card("history",true),card("saved","yes"),card("saved",true,{session:"other"}),card("saved",true,{version:2})])
+    assert.equal(f.model.setCardHidden(action),2,JSON.stringify(action));
+  assert.equal(f.prefs.has("fenn.winui.newtab.saved.enabled"),false);
+});
+
+test("the startup cache leaves out hidden cards and edit labels",async()=>{
+  const f=fixture({io:true,bookmarks:[{guid:"b1",url:new URL("https://saved.example/"),title:"Saved page"}]});
+  f.prefs.set("fenn.winui.newtab.recent.enabled",false);
+  f.model.snapshot();
+  f.timers.shift()();await new Promise(resolve=>setTimeout(resolve,10));
+  const presentation=JSON.parse(f.files.get("P/fenn-startup-newtab.json"));
+  assert.deepEqual(presentation.lists.map(list=>list.id),["saved"]);
+  assert.equal("hide" in presentation.lists[0],false);
+  assert.equal("editDone" in presentation,false);
 });
 
 test("the startup cache never carries edit state or shortcut URLs",async()=>{
