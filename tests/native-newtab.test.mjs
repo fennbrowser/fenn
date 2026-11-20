@@ -16,9 +16,18 @@ function fixture(options={}) {
   const element={setAttribute:k=>attributes.add(k),removeAttribute:k=>attributes.delete(k)};
   const browser={currentURI:{spec:"about:newtab"},webProgress:{isLoadingDocument:false},
     browsingContext:{currentWindowGlobal:{innerWindowId:1}},closest:()=>element,getAttribute:()=>"2"};
-  const about={newTabURL:"about:newtab",newTabURLOverridden:false,getTopSites:()=>[
+  const sites=options.sites||[
     {url:"https://example.com/",title:"Example"},{url:"https://ad.example/",sponsored_position:1},
-    {url:"javascript:alert(1)",title:"Bad"}]};
+    {url:"javascript:alert(1)",title:"Bad"}];
+  const dispatched=[];
+  const about={newTabURL:"about:newtab",newTabURLOverridden:false,getTopSites:()=>sites,
+    ...(options.store?{activityStream:{store:{getState:()=>({TopSites:{initialized:true}}),dispatch:a=>dispatched.push(a)}}}:{})};
+  // Firefox's New Tab strings: the ID, or `ID.attribute`, as the text.
+  const missing=new Set(options.missingStrings||[]);
+  class Localization {
+    formatMessagesSync(keys){return keys.map(({id})=>missing.has(id)?null:{value:id,
+      attributes:[{name:"aria-label",value:id+".aria-label"},{name:"placeholder",value:id+".placeholder"}]});}
+  }
   const window={document:{documentElement:element},PrivateBrowsingUtils:{isWindowPrivate:()=>false},
     addEventListener(){},removeEventListener(){},MutationObserver:class {observe(){}disconnect(){}},
     gDialogBox:{isOpen:false},gBrowser:{selectedBrowser:browser,browsers:[browser],selectedTab:{label:"New Tab"},getIcon:()=>options.icon||"",
@@ -28,14 +37,15 @@ function fixture(options={}) {
     PlacesCommandHook:{showPlacesOrganizer:view=>organizer.push(view)}};
   const owner={addressToolbar:{active:true},addressSession:{sessionId:"session-1"},invalidateAddress(){},
     faviconCache:new Map(options.favicons||[]),
-    localization:()=>({formatValueSync:id=>id})};
+    localization:()=>({formatValueSync:(id,args)=>args?`${id}:${JSON.stringify(args)}`:id})};
   const files=new Map(Object.entries(options.files||{})),timers=[];let uuid=0;
   const history=options.history||[],bookmarks=options.bookmarks||[],placesListeners=[];
   const places={observers:{addListener:(types,listener)=>placesListeners.push(listener),removeListener(){}},
     history:{getNewQuery:()=>({}),getNewQueryOptions:()=>({}),executeQuery:()=>({root:{containerOpen:false,
       get childCount(){return history.length;},getChild:i=>history[i]}})},
     bookmarks:{getRecent:async count=>bookmarks.slice(0,count),fetch:async guid=>bookmarks.find(b=>b.guid===guid)||null}};
-  const context=vm.createContext({URL,authorizeNewTabWindow(){},ChromeUtils:{registerWindowActor(){},importESModule:()=>({PlacesUtils:places,AboutNewTab:about,BrowserUtils:{whereToOpenLink:e=>e.ctrlKey?"tab":"current"},NewTabPagePreloading:{removePreloadedBrowser(){}},
+  const context=vm.createContext({URL,Localization,authorizeNewTabWindow(){},ChromeUtils:{registerWindowActor(){},importESModule:()=>({PlacesUtils:places,AboutNewTab:about,
+      actionTypes:{TOP_SITES_PIN:"TOP_SITES_PIN",TOP_SITES_UNPIN:"TOP_SITES_UNPIN",BLOCK_URL:"BLOCK_URL"},BrowserUtils:{whereToOpenLink:e=>e.ctrlKey?"tab":"current"},NewTabPagePreloading:{removePreloadedBrowser(){}},
       PrivateBrowsingUtils:{permanentPrivateBrowsing:false},setTimeout:callback=>timers.push(callback)})},
     Services:{prefs:{getBoolPref:(key,fallback)=>prefs.get(key)??fallback,getIntPref:(key,fallback)=>prefs.get(key)??fallback,addObserver(){},removeObserver(){}},
       obs:{addObserver(){},removeObserver(){}},env:{get:()=>""},locale:{appLocaleAsBCP47:"en-US",appLocalesAsBCP47:["en-US"]},uuid:{generateUUID:()=>`{0000000${++uuid}-0000-4000-8000-000000000000}`}},
@@ -47,7 +57,7 @@ function fixture(options={}) {
   vm.runInContext(source,context);
   const model=new context.WinUINewTabPage(window,owner);model.loadImage=()=>{};
   const action=id=>({version:1,command:"newtab-shortcut",id,session:"session-1",modifiers:0});
-  return {model,window,browser,about,owner,prefs,attributes,opened,action,loadFlags,context,files,timers,
+  return {model,window,browser,about,owner,prefs,attributes,opened,action,loadFlags,context,files,timers,dispatched,sites,
     history,bookmarks,placesListeners,windowTimers,organizer};
 }
 
@@ -497,7 +507,7 @@ test("Recent rows are not cached when history is cleared at shutdown",async()=>{
   assert.equal(recent.rows.length,0);assert.equal(saved.rows.length,1);
 });
 
-test("Home publishes its subline, Edit label and empty states, and accepts the Edit placeholder",async()=>{
+test("Home publishes its subline, Edit label and empty states; Edit is no longer an action",async()=>{
   const f=fixture();
   const first=f.model.snapshot();
   assert.equal(first.subline,"winui-newtab-subline");
@@ -505,6 +515,82 @@ test("Home publishes its subline, Edit label and empty states, and accepts the E
   assert.equal(first.lists[0].emptyTitle,"winui-newtab-recent-empty-title");
   assert.equal(first.lists[1].empty,"winui-newtab-saved-empty");
   const count=f.opened.length;
-  assert.equal(f.model.execute(f.action("shortcutsedit")),1);
+  assert.equal(f.model.execute(f.action("shortcutsedit")),2);
   assert.equal(f.opened.length,count);
+});
+
+const plain=value=>JSON.parse(JSON.stringify(value));
+const editSites=()=>[
+  {url:"https://pinned.example/",label:"Mine",hostname:"pinned.example",isPinned:true,customScreenshotURL:"https://img.example/a.png"},
+  {url:"https://ad.example/",sponsored_position:1},
+  {url:"https://frecent.example/",title:"Frecent page",hostname:"frecent.example"}];
+const edit=(op,id,url="",label="")=>({version:1,command:"newtab-shortcut-edit",session:"session-1",op,id,url,label});
+
+test("shortcut editing is offered only with a loaded top-sites feed and every label",()=>{
+  assert.equal(fixture().model.snapshot().shortcutEditor,null);
+  assert.equal("edit" in fixture().model.snapshot().shortcuts[0],false);
+  assert.equal(fixture({store:true,missingStrings:["newtab-menu-pin"]}).model.snapshot().shortcutEditor,null);
+  const f=fixture({store:true,sites:editSites()});
+  const view=f.model.snapshot();
+  assert.equal(view.shortcutEditor.done,"winui-newtab-shortcuts-done");
+  assert.equal(view.shortcutEditor.addName,"newtab-topsites-add-shortcut-title.aria-label");
+  assert.equal(view.shortcutEditor.urlPlaceholder,"newtab-topsites-url-input.placeholder");
+  assert.equal(view.shortcutEditor.dismiss,"newtab-menu-dismiss");
+  const [mine,frecent]=view.shortcuts;
+  assert.equal(mine.pinned,true);assert.equal(frecent.pinned,false);
+  assert.deepEqual(plain(mine.edit),{url:"https://pinned.example/",label:"Mine"});
+  // Firefox's edit form starts an unlabelled site with its host name.
+  assert.deepEqual(plain(frecent.edit),{url:"https://frecent.example/",label:"frecent.example"});
+  assert.match(frecent.options,/^winui-newtab-shortcut-options:.*Frecent page/);
+});
+
+test("shortcut edits dispatch Firefox's top-sites actions at the feed's own slots",()=>{
+  const f=fixture({store:true,sites:editSites()});
+  const [mine,frecent]=f.model.snapshot().shortcuts;
+  assert.equal(f.model.editShortcut(edit("pin",frecent.id)),1);
+  // The sponsored row between them still counts: the feed's index is 2.
+  assert.deepEqual(plain(f.dispatched.pop()),{type:"TOP_SITES_PIN",data:{site:{url:"https://frecent.example/"},index:2}});
+  assert.equal(f.model.editShortcut(edit("pin",mine.id)),1);
+  assert.equal(f.dispatched.length,0);
+  assert.equal(f.model.editShortcut(edit("unpin",mine.id)),1);
+  assert.deepEqual(plain(f.dispatched.pop()),{type:"TOP_SITES_UNPIN",data:{site:{url:"https://pinned.example/"}}});
+  assert.equal(f.model.editShortcut(edit("dismiss",frecent.id)),1);
+  assert.deepEqual(plain(f.dispatched.pop()),{type:"BLOCK_URL",data:[{url:"https://frecent.example/"}]});
+  // A pinned shortcut is unpinned before it is blocked.
+  assert.equal(f.model.editShortcut(edit("dismiss",mine.id)),1);
+  assert.deepEqual(plain(f.dispatched.splice(0)),[{type:"TOP_SITES_UNPIN",data:{site:{url:"https://pinned.example/"}}},
+    {type:"BLOCK_URL",data:[{url:"https://pinned.example/"}]}]);
+  // Editing keeps the custom image; a missing scheme means http, as in Firefox's form.
+  assert.equal(f.model.editShortcut(edit("save",mine.id,"  example.org/x "," Renamed ")),1);
+  assert.deepEqual(plain(f.dispatched.pop()),{type:"TOP_SITES_PIN",data:{site:{url:"http://example.org/x",label:"Renamed",
+    customScreenshotURL:"https://img.example/a.png"},index:0}});
+  // Adding pins at -1 (the feed's insert path); an empty title is left out.
+  assert.equal(f.model.editShortcut(edit("save","","https://new.example/","")),1);
+  assert.deepEqual(plain(f.dispatched.pop()),{type:"TOP_SITES_PIN",data:{site:{url:"https://new.example/"},index:-1}});
+});
+
+test("shortcut edits are rejected without a valid session, row, document, URL or operation",()=>{
+  const f=fixture({store:true,sites:editSites()});
+  const [mine]=f.model.snapshot().shortcuts;
+  for (const action of [
+    {...edit("pin",mine.id),session:"other"},{...edit("pin",mine.id),version:2},
+    edit("rename",mine.id),edit("pin",""),edit("pin","unknown"),
+    edit("save",mine.id,"javascript:alert(1)"),edit("save",mine.id,"ftp://example.com/"),
+    edit("save","",""),edit("save","","https://x.example/","x".repeat(257)),
+    edit("save","","https://x.example/"+"a".repeat(2048))])
+    assert.equal(f.model.editShortcut(action),2,JSON.stringify(action).slice(0,80));
+  f.browser.browsingContext.currentWindowGlobal={innerWindowId:9};
+  assert.equal(f.model.editShortcut(edit("pin",mine.id)),2);
+  assert.equal(f.dispatched.length,0);
+  assert.equal(fixture({sites:editSites()}).model.editShortcut(edit("save","","https://x.example/")),2);
+});
+
+test("the startup cache never carries edit state or shortcut URLs",async()=>{
+  const f=fixture({io:true,store:true,sites:editSites()});
+  f.model.snapshot();
+  f.timers.shift()();await new Promise(resolve=>setTimeout(resolve,10));
+  const presentation=f.files.get("P/fenn-startup-newtab.json");
+  assert.equal(presentation.includes("pinned.example"),false);
+  assert.equal(presentation.includes("shortcutEditor"),false);
+  assert.equal(presentation.includes("\"edit\""),false);
 });
