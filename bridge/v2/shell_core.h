@@ -24,7 +24,7 @@
  layout or meaning of anything in [`ffi`] changes; the native host refuses to
  use a core whose version it was not compiled against.
  */
-#define SHELL_CORE_ABI_VERSION 102
+#define SHELL_CORE_ABI_VERSION 103
 
 #define MAX_EDIT_ID 9007199254740991
 
@@ -900,6 +900,12 @@ typedef struct {
    */
   uint64_t refused;
 } ShellPublicationCounts;
+
+typedef struct {
+  uint8_t r;
+  uint8_t g;
+  uint8_t b;
+} ShellRgb;
 
 /*
  A JSON number the host read without interpreting; `present` is false when
@@ -2106,6 +2112,28 @@ ShellStatus shell_core_publication_stats(ShellCore *core,
  `name` must be readable for `len` values (null only for zero); `out` writable.
  */
 ShellStatus shell_core_strip_group_reach(const uint16_t *name, uintptr_t len, float *out);
+
+/*
+ Theme colour harmony (`crate::color`): pure, total functions over 8-bit
+ sRGB with no core handle. Non-finite inputs yield some colour, never a
+ panic. Results are opaque; alpha stays the caller's.
+ */
+ShellRgb shell_core_color_rotate(ShellRgb base, double degrees);
+
+/*
+ `a` moved toward `b` by `t` in OKLab.
+ */
+ShellRgb shell_core_color_mix(ShellRgb a, ShellRgb b, double t);
+
+/*
+ The colour as glow light for a light or dark theme.
+ */
+ShellRgb shell_core_color_lift(ShellRgb color, bool dark);
+
+/*
+ Whether the colour is too close to grey to have a usable hue.
+ */
+bool shell_core_color_neutral(ShellRgb color);
 
 /*
  Validate a strip publication's envelope before the host stages anything.

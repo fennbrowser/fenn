@@ -2,6 +2,9 @@
 #include <winrt/Microsoft.UI.Composition.SystemBackdrops.h>
 #include <winrt/Microsoft.UI.Xaml.Hosting.h>
 #include <winrt/Windows.UI.ViewManagement.h>
+
+#include "shell_core.h"
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -12,125 +15,32 @@
 
 // SPIKE (2026-11-18), colour theme design record: colour-theme glows seen
 // through the frosted window, and Home's rising glow. Enabled only by
-// FENN_THEME_COLORS; colours come from the environment, not Firefox, and the
-// harmony maths belongs in ShellCore before this ships.
+// FENN_THEME_COLORS; colours come from the environment, not Firefox. The
+// harmony maths is in ShellCore (src/color.rs) since 2026-11-20.
 namespace NativeThemeGlow {
 using Color = winrt::Windows::UI::Color;
-inline constexpr double kPi = 3.14159265358979323846;
 
-// OKLab (Björn Ottosson), so hue rotations keep lightness and chroma.
-struct Lab {
-    double L, a, b;
-};
-inline double ToLinear(double c) {
-    return c <= 0.04045 ? c / 12.92 : std::pow((c + 0.055) / 1.055, 2.4);
+// Colour harmony lives in ShellCore (native/ShellCore/src/color.rs, OKLab);
+// these adapt it to WinRT colours. Results are opaque.
+inline ShellRgb ToShell(Color c) {
+    return {c.R, c.G, c.B};
 }
-inline double ToGamma(double c) {
-    return c <= 0.0031308 ? 12.92 * c : 1.055 * std::pow(c, 1 / 2.4) - 0.055;
+inline Color FromShell(ShellRgb c) {
+    return {255, c.r, c.g, c.b};
 }
-inline Lab ToOklab(Color c) {
-    const double r = ToLinear(c.R / 255.0), g = ToLinear(c.G / 255.0), b = ToLinear(c.B / 255.0);
-    const double l = std::cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
-    const double m = std::cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
-    const double s = std::cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
-    return {0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
-            1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
-            0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s};
-}
-// False when the colour is outside sRGB.
-inline bool FromOklab(Lab lab, Color& out) {
-    const double l = std::pow(lab.L + 0.3963377774 * lab.a + 0.2158037573 * lab.b, 3);
-    const double m = std::pow(lab.L - 0.1055613458 * lab.a - 0.0638541728 * lab.b, 3);
-    const double s = std::pow(lab.L - 0.0894841775 * lab.a - 1.2914855480 * lab.b, 3);
-    const double rgb[]{4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
-                       -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
-                       -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s};
-    uint8_t channel[3]{};
-    bool inside = true;
-    for (int i = 0; i < 3; ++i) {
-        if (rgb[i] < -1e-4 || rgb[i] > 1 + 1e-4) inside = false;
-        channel[i] =
-            static_cast<uint8_t>(std::lround(std::clamp(ToGamma(std::clamp(rgb[i], 0.0, 1.0)), 0.0, 1.0) * 255));
-    }
-    out = {255, channel[0], channel[1], channel[2]};
-    return inside;
-}
-// The largest chroma sRGB holds at this lightness and hue.
-inline double MaxChroma(double lightness, double hue, double limit) {
-    double low = 0, high = limit;
-    Color out{};
-    for (int i = 0; i < 20; ++i) {
-        const double c = (low + high) / 2;
-        if (FromOklab({lightness, c * std::cos(hue), c * std::sin(hue)}, out))
-            low = c;
-        else
-            high = c;
-    }
-    return low;
-}
-// Another hue as vivid as the base. Keeping the base's lightness turns some
-// hues muddy (a blue's complement at a blue's lightness is olive), because
-// sRGB holds each hue's strongest colour at a different lightness. Move the
-// lightness only as far as needed to keep the base's chroma.
+// Another hue as vivid as the base, moving lightness only as far as needed.
 inline Color Rotate(Color base, double degrees) {
-    const Lab lab = ToOklab(base);
-    const double chroma = std::hypot(lab.a, lab.b);
-    const double hue = std::atan2(lab.b, lab.a) + degrees * kPi / 180;
-    double best = lab.L, bestChroma = -1;
-    for (int step = 0; step <= 60; ++step) {
-        const double offset = (step % 2 ? 1 : -1) * 0.005 * ((step + 1) / 2);
-        const double lightness = lab.L + offset;
-        if (lightness < 0.35 || lightness > 0.92) continue;
-        const double fit = MaxChroma(lightness, hue, chroma);
-        if (fit >= chroma * 0.98) {
-            best = lightness;
-            bestChroma = fit;
-            break;
-        }
-        if (fit > bestChroma) {
-            best = lightness;
-            bestChroma = fit;
-        }
-    }
-    Color out{};
-    FromOklab({best, bestChroma * std::cos(hue), bestChroma * std::sin(hue)}, out);
-    return out;
+    return FromShell(shell_core_color_rotate(ToShell(base), degrees));
 }
 inline Color Mix(Color a, Color b, double t) {
-    const Lab x = ToOklab(a), y = ToOklab(b);
-    Color out{};
-    FromOklab({x.L + (y.L - x.L) * t, x.a + (y.a - x.a) * t, x.b + (y.b - x.b) * t}, out);
-    return out;
+    return FromShell(shell_core_color_mix(ToShell(a), ToShell(b), t));
 }
-// The colour as light for the theme. Glow colours are composited over the
-// window's own light or dark base, so a dark pick on a light window reads as a
-// grey veil, not coloured light (navy, brown and black did), and a pale pick
-// on a dark window as fog. Keep the hue, move lightness into a band that suits
-// the theme, and keep as much chroma as sRGB holds there. Complements then
-// meet at a pale highlight (light) or a soft dark (dark) instead of mid grey.
+// The colour as glow light over the theme's own light or dark base.
 inline Color Lift(Color color, bool dark) {
-    const Lab lab = ToOklab(color);
-    const double chroma = std::hypot(lab.a, lab.b);
-    const double picked = std::atan2(lab.b, lab.a);
-    // Yellow only stays yellow when light. Under the dark frost the window
-    // sits near 20 % brightness, where yellow can only read as brown, and the
-    // greenish side of it as olive. Hues near yellow (about 95 degrees in
-    // OKLCH, fading out by 40 degrees either side, before orange and lime) get
-    // a higher dark band and turn toward amber (62 degrees), which darkens
-    // into a warm bronze instead.
-    const double fromYellow = std::abs(std::remainder(picked - 95 * kPi / 180, 2 * kPi)), reach = 40 * kPi / 180;
-    const double yellow = fromYellow < reach ? 0.5 * (1 + std::cos(kPi * fromYellow / reach)) : 0.0;
-    const double hue = dark ? picked - 0.8 * yellow * std::remainder(picked - 62 * kPi / 180, 2 * kPi) : picked;
-    const double lightness =
-        dark ? std::clamp(lab.L, 0.5 + 0.1 * yellow, 0.68 + 0.14 * yellow) : std::clamp(lab.L, 0.72, 0.9);
-    const double fit = MaxChroma(lightness, hue, chroma);
-    Color out{};
-    FromOklab({lightness, fit * std::cos(hue), fit * std::sin(hue)}, out);
-    return out;
+    return FromShell(shell_core_color_lift(ToShell(color), dark));
 }
 inline bool Neutral(Color color) {
-    const Lab lab = ToOklab(color);
-    return std::hypot(lab.a, lab.b) < 0.03;
+    return shell_core_color_neutral(ToShell(color));
 }
 
 inline std::wstring Environment(const wchar_t* name) {
