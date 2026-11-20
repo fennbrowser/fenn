@@ -31,6 +31,7 @@ ROOT = Path(__file__).resolve().parents[1]
 APP_NAME = "fenn"
 IDENTITY = "Fenn.Dev"
 DISPLAY_NAME = "Fenn Dev"
+RELEASE_IDENTITY = "Fenn.DevRelease"
 # A signed package's publisher must equal its certificate subject.
 SIGNED_PUBLISHER = "CN=Fenn Development"
 DEV_PUBLISHER_DISPLAY_NAME = "Fenn Development"
@@ -98,12 +99,30 @@ UNSIGNED = Lane(IDENTITY, UNSIGNED_PUBLISHER, DISPLAY_NAME, "fenn-dev.exe",
 # Start entry and profile.
 LOOSE = Lane("Fenn.DevLoose", SIGNED_PUBLISHER, "Fenn Dev (Loose)",
              "fenn-loose.exe", ROOT / "artifacts/msix-loose")
+# --release-build packages: the PGO/LTO build that ships, installed beside Fenn.Dev
+# rather than over it. A release smoke test must not replace the daily development
+# install, which carries development-only components such as adblock. The separate
+# identity also has its own alias, Start entry, Firefox install hash and profile.
+RELEASE = Lane(RELEASE_IDENTITY, SIGNED_PUBLISHER, "Fenn Dev (Release)", "fenn-devrelease.exe",
+               ROOT / "artifacts/msix-devrelease", signed=True)
+UNSIGNED_RELEASE = Lane(RELEASE_IDENTITY, UNSIGNED_PUBLISHER, "Fenn Dev (Release)",
+                        "fenn-devrelease.exe", ROOT / "artifacts/msix-devrelease")
 # The release package for upload to Partner Center. Its display name is "Fenn",
 # one of the product's reserved names, as the Store requires. It claims the
 # fenn.exe alias, and carries no development defaults.
 STORE = Lane(STORE_IDENTITY, STORE_PUBLISHER, "Fenn", "fenn.exe", ROOT / "artifacts/msix-store",
              publisher_display_name=STORE_PUBLISHER_DISPLAY_NAME, install_name="Fenn",
              dev_defaults=False, store=True)
+
+
+def select_lane(loose=False, unsigned=False, store=False, release_build=False):
+    if store:
+        return STORE
+    if loose:
+        return LOOSE
+    if release_build:
+        return UNSIGNED_RELEASE if unsigned else RELEASE
+    return UNSIGNED if unsigned else DEV
 
 
 def version_string(value):
@@ -630,7 +649,7 @@ def main():
     args = parser.parse_args()
     if args.adblock_trusted_root and not args.adblock_assets:
         parser.error("--adblock-trusted-root requires --adblock-assets")
-    lane = LOOSE if args.loose else UNSIGNED if args.unsigned else STORE if args.store else DEV
+    lane = select_lane(args.loose, args.unsigned, args.store, args.release_build)
     objdir = firefox_objdir(lane, args.release_build)
     build_kind = "release" if objdir == RELEASE_OBJDIR else "development"
     if args.adblock_assets and (lane.store or args.release_build):
@@ -642,7 +661,7 @@ def main():
     if args.sdk_bin is None:
         parser.error("--sdk-bin is required")
     if args.publish and lane is not DEV:
-        parser.error("--publish needs the signed development lane (no --loose, --unsigned or --store)")
+        parser.error("--publish needs the signed development lane (no --loose, --unsigned, --store or --release-build)")
     if lane.signed:
         certificate = signing_certificate(lane.publisher)
         if not certificate["Trusted"]:

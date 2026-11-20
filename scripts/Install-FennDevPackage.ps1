@@ -25,10 +25,12 @@ try {
     $signed = [bool]$archive.GetEntry('AppxSignature.p7x')
 } finally { $archive.Dispose() }
 $identity = $manifest.Package.Identity
+$name = $identity.Name
 $expectedPublisher = if ($signed) { $signedPublisher } else { $unsignedPublisher }
-if ($identity.Name -ne 'Fenn.Dev' -or $identity.Publisher -ne $expectedPublisher -or
+# Fenn.DevRelease (Package-Fenn.ps1 -ReleaseBuild) installs beside Fenn.Dev, never over it.
+if ($name -notin @('Fenn.Dev', 'Fenn.DevRelease') -or $identity.Publisher -ne $expectedPublisher -or
     $identity.ProcessorArchitecture -ne 'x64') {
-    throw 'This installer only accepts this project''s x64 development identity, signed or unsigned.'
+    throw 'This installer only accepts this project''s x64 development identities, signed or unsigned.'
 }
 if ($feed -and $main.Version -ne $identity.Version) {
     throw "Feed names version $($main.Version) but its package is $($identity.Version)."
@@ -37,13 +39,13 @@ if ($feed -and $main.Version -ne $identity.Version) {
 # Replacing one with the other is an uninstall, which deletes that package's data;
 # the other family also has another Firefox install hash, so another profile.
 $otherPublisher = if ($signed) { $unsignedPublisher } else { $signedPublisher }
-$other = Get-AppxPackage -Name Fenn.Dev | Where-Object Publisher -eq $otherPublisher
+$other = Get-AppxPackage -Name $name | Where-Object Publisher -eq $otherPublisher
 if ($other) {
     $kind = if ($signed) { 'unsigned' } else { 'signed' }
-    throw ("The $kind Fenn.Dev $($other.Version) is installed and shares this package's name and alias. " +
+    throw ("The $kind $name $($other.Version) is installed and shares this package's name and alias. " +
         'Removing it deletes its package data, and this package starts in a different browser profile; ' +
         'copy anything you need first. ' +
-        "Then run: Get-AppxPackage -Name Fenn.Dev | Where-Object Publisher -eq '$otherPublisher' | Remove-AppxPackage")
+        "Then run: Get-AppxPackage -Name $name | Where-Object Publisher -eq '$otherPublisher' | Remove-AppxPackage")
 }
 # The package carries no Windows App SDK runtime. Sideloading does not fetch the
 # framework, so name the missing dependency instead of failing deep in deployment.
@@ -73,5 +75,5 @@ if ($PSCmdlet.ShouldProcess("$($identity.Name) $($identity.Version)", 'Install d
         }
         Add-AppxPackage -Path $package -AllowUnsigned
     }
-    Get-AppxPackage -Name Fenn.Dev | Select-Object Name, Version, Publisher, PackageFamilyName, InstallLocation
+    Get-AppxPackage -Name $name | Select-Object Name, Version, Publisher, PackageFamilyName, InstallLocation
 }

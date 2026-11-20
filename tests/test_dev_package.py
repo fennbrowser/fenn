@@ -392,6 +392,30 @@ class DevPackageTests(unittest.TestCase):
         self.assertNotEqual(package.LOOSE.alias, package.DEV.alias)
         self.assertNotEqual(package.LOOSE.runs_dir, package.DEV.runs_dir)
 
+    def test_release_build_packages_never_replace_the_development_install(self):
+        for unsigned, expected in ((False, package.RELEASE), (True, package.UNSIGNED_RELEASE)):
+            with self.subTest(unsigned=unsigned):
+                lane = package.select_lane(unsigned=unsigned, release_build=True)
+                self.assertIs(lane, expected)
+                self.assertEqual((lane.identity, lane.alias), ("Fenn.DevRelease", "fenn-devrelease.exe"))
+                self.assertNotEqual(lane.runs_dir, package.DEV.runs_dir)
+                self.assertEqual(package.firefox_objdir(lane, release_build=True), package.RELEASE_OBJDIR)
+        self.assertTrue(package.RELEASE.signed)
+        self.assertFalse(package.UNSIGNED_RELEASE.signed)
+        self.assertEqual(package.RELEASE.publisher, package.DEV.publisher)
+        self.assertEqual(package.UNSIGNED_RELEASE.publisher, package.UNSIGNED.publisher)
+        self.assertIs(package.select_lane(), package.DEV)
+        self.assertIs(package.select_lane(unsigned=True), package.UNSIGNED)
+        self.assertIs(package.select_lane(loose=True, release_build=True), package.LOOSE)
+        self.assertIs(package.select_lane(store=True, release_build=True), package.STORE)
+
+    def test_release_lane_validates_only_its_own_identity(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path, hashes = self.fixture(Path(temp), lane=package.RELEASE)
+            self.assertEqual(self.validate(path, hashes, package.RELEASE)["identity"]["Name"], "Fenn.DevRelease")
+            with self.assertRaisesRegex(ValueError, "Unexpected package identity"):
+                self.validate(path, hashes)
+
     def test_layout_validation_matches_archive_validation(self):
         with tempfile.TemporaryDirectory() as temp:
             path, hashes = self.fixture(Path(temp))
