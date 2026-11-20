@@ -59,11 +59,16 @@ class DevPackageTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(argparse.ArgumentTypeError):
                 package.version_string(value)
 
-    def test_firefox_series_ignores_channel_and_patch(self):
-        for version in ("159.0a1", "159.0b3", "159.0rc2", "159.0", "159.0.1", "159.0esr", "159.0.1esr"):
+    def test_firefox_series_carries_the_point_release_and_drops_the_channel(self):
+        for version in ("159.0a1", "159.0b3", "159.0rc2", "159.0", "159.0esr"):
             with self.subTest(version=version):
                 self.assertEqual(package.firefox_series(version), (159, 0))
-        for version in ("159", "159.0a", "159.0-dev", "65536.0"):
+        for version, series in (("160.0.1", (160, 1)), ("160.0.2esr", (160, 2)), ("160.0.12", (160, 12))):
+            with self.subTest(version=version):
+                self.assertEqual(package.firefox_series(version), series)
+        with self.assertRaisesRegex(ValueError, "nonzero minor"):
+            package.firefox_series("115.1.0")
+        for version in ("159", "159.0a", "159.0-dev", "65536.0", "160.0.65536"):
             with self.subTest(version=version), self.assertRaises(ValueError):
                 package.firefox_series(version)
 
@@ -101,6 +106,10 @@ class DevPackageTests(unittest.TestCase):
         self.assertEqual(package.next_version((159, 0), "159.0.2.0", "159.0.10.0", "158.0.40.0"),
                          "159.0.11.0")  # Numeric, not lexical; other series ignored.
         self.assertEqual(package.next_version((160, 0), "159.0.11.0"), "160.0.1.0")
+        # A Firefox point release starts a newer series, above every 160.0.N build.
+        after_point = package.next_version(package.firefox_series("160.0.1"), "160.0.32.0")
+        self.assertEqual(after_point, "160.1.1.0")
+        self.assertGreater(package.version_key(after_point), package.version_key("160.0.32.0"))
         with self.assertRaisesRegex(ValueError, "pass --version"):
             package.next_version((159, 0), "159.0.65535.0")
         self.assertEqual(package.version_string(package.next_version((159, 0), "159.0.65534.0")),
