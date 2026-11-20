@@ -142,11 +142,22 @@ def firefox_version(app_dir):
 
 
 def firefox_series(version):
-    """Firefox's major and minor numbers: 159.0a1, 159.0b3 and 159.0.1 are all (159, 0)."""
-    match = re.fullmatch(r"(\d+)\.(\d+)(?:\.\d+)?(?:(?:a|b|rc)\d+|esr)?", version)
-    if not match or any(int(part) > 65535 for part in match.groups()):
+    """The package version's first two parts: Firefox's major and point release.
+
+    Firefox 160.0 gives (160, 0) and 160.0.1 gives (160, 1), so Fenn 160.1.N is
+    built on Firefox 160.0.1; channel suffixes are dropped (159.0a1 is (159, 0)).
+    Release-channel Firefox keeps its minor at 0, which frees that part for the
+    point release; any other minor would be ambiguous and is refused.
+    """
+    match = re.fullmatch(r"(\d+)\.(\d+)(?:\.(\d+))?(?:(?:a|b|rc)\d+|esr)?", version)
+    if not match:
         raise ValueError(f"Unrecognized Firefox version: {version}")
-    return tuple(int(part) for part in match.groups())
+    major, minor, point = (int(part or 0) for part in match.groups())
+    if minor:
+        raise ValueError(f"Firefox {version} has a nonzero minor version; pass --version")
+    if major > 65535 or point > 65535:
+        raise ValueError(f"Unrecognized Firefox version: {version}")
+    return major, point
 
 
 def is_release_version(version):
@@ -167,16 +178,16 @@ def check_store_version(objdir, packaged_version):
 
 
 def next_version(series, *known):
-    """The next package of this Firefox series: <major>.<minor>.<build>.0.
+    """The next package of this Firefox release: <major>.<point>.<build>.0.
 
     The build number continues past every installed or built package of the same
-    series and restarts at 1 for a new one. The fourth part stays 0, as upstream
-    requires for MSIX tooling.
+    Firefox release and restarts at 1 for a new one. The fourth part stays 0, as
+    upstream MSIX tooling and the Store require.
     """
     builds = [version_key(value)[2] for value in known if value and version_key(value)[:2] == series]
     build = max(builds, default=0) + 1
     if build > 65535:
-        raise ValueError(f"No build number left for Firefox {series[0]}.{series[1]}; pass --version")
+        raise ValueError(f"No build number left for package series {series[0]}.{series[1]}; pass --version")
     return f"{series[0]}.{series[1]}.{build}.0"
 
 
