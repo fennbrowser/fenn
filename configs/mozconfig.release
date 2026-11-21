@@ -20,6 +20,9 @@ ac_add_options --disable-updater
 ac_add_options --disable-crashreporter
 ac_add_options --enable-optimize
 ac_add_options --with-ccache=sccache
+# Unlike configs/mozconfig: no PDBs. This build is compared with the stock
+# baseline (configs/mozconfig.stock, also without symbols), and symbols would
+# add to the memory-heavy cross-language LTO link.
 ac_add_options --disable-debug-symbols
 # Release-engineering defaults instead of developer ones (on a Nightly pin
 # configure would otherwise choose developer options).
