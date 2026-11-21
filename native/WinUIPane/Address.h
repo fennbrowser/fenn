@@ -56,13 +56,38 @@ struct NativeAddress {
     // Home shows the field 40 DIP tall (the toolbar's is 32) with the same text
     // size: only its minimum height and vertical text inset change.
     static constexpr double kHomeFieldHeight = 40;
+    // Home's field is a pill, like the Windows Settings search box (owner,
+    // 2026-11-21): its corners are half its height. The toolbar's keeps the
+    // stock control corners.
+    static constexpr double kHomeFieldCorner = kHomeFieldHeight / 2;
+    // How much further in the search selector and trailing buttons sit on Home.
+    static constexpr float kHomeEndInset = 8;
     float fieldInsetY = 4;
     void SetHomeFieldSize(bool home) {
         const float inset = home ? 8.0f : 4.0f;
         if (!field || fieldInsetY == inset) return;
         fieldInsetY = inset;
         field.MinHeight(home ? kHomeFieldHeight : 32);
+        if (home)
+            field.CornerRadius(Microsoft::UI::Xaml::CornerRadiusHelper::FromUniformRadius(kHomeFieldCorner));
+        else
+            field.ClearValue(Microsoft::UI::Xaml::Controls::Control::CornerRadiusProperty());
+        // The pill's round ends need the controls inside it further in. Their
+        // margins count towards the text's reserved inset, so move it too.
+        const float end = home ? kHomeEndInset : 0;
         auto padding = field.Padding();
+        if (omnibarLeft.panel) {
+            auto margin = omnibarLeft.panel.Margin();
+            padding.Left += 4 + end - float(margin.Left);
+            margin.Left = 4 + end;
+            omnibarLeft.panel.Margin(margin);
+        }
+        if (trailingActions) {
+            auto margin = trailingActions.Margin();
+            padding.Right += end - float(margin.Right);
+            margin.Right = end;
+            trailingActions.Margin(margin);
+        }
         field.Padding({padding.Left, inset, padding.Right, inset});
         formattedValue.Refresh(field, EditorOwned() || composing);
     }
@@ -109,7 +134,7 @@ struct NativeAddress {
             // the greeting sits kTopGap below the 40-DIP toolbar at every
             // window height, so the editor never moves when rows load or a
             // card empties. A group too tall to fit scrolls below the editor.
-            column = (std::min)(1000.0, (std::max)(0.0, toolbarRoot.ActualWidth() - 48));
+            column = (std::min)(NativeNewTabPage::kMaxColumn, (std::max)(0.0, toolbarRoot.ActualWidth() - 48));
             // The editor spans the content column, like everything below it.
             width = column;
             left = (toolbarRoot.ActualWidth() - column) / 2;
@@ -117,7 +142,8 @@ struct NativeAddress {
             newTab.LayoutBlock(column, presenting);
             top = toolbar + NativeNewTabPage::kTopGap + NativeNewTabPage::kHeroAbove;
             // Every pass: the column can change while the editor stays put
-            // (the column is the window less 24 DIP each side, at most 1000).
+            // (the column is the window less 24 DIP each side, at most
+            // kMaxColumn, 824).
             // Arrange writes only what changed.
             newTab.Arrange(toolbarRoot.ActualHeight(), top, kHomeFieldHeight, left, column);
         }
@@ -1414,7 +1440,8 @@ struct NativeAddress {
             buttons->panel.Spacing(0);
             buttons->panel.VerticalAlignment(VerticalAlignment::Center);
         }
-        omnibarLeft.panel.Margin({4, 0, 0, 0});
+        // Home's pill sets the selector further in (SetHomeFieldSize).
+        omnibarLeft.panel.Margin({4 + (fieldInsetY > 4 ? kHomeEndInset : 0), 0, 0, 0});
         omnibarRight.panel.Margin({0, 0, 0, 0});
         trailingActions.Orientation(Orientation::Horizontal);
         trailingActions.VerticalAlignment(VerticalAlignment::Center);
@@ -1442,8 +1469,12 @@ struct NativeAddress {
         // transparent field; its hover and focused visuals paint over it.
         fieldBacking =
             Markup::XamlReader::Load(
-                LR"(<Border xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Background="{ThemeResource TextControlBackground}" BorderBrush="{ThemeResource TextControlBorderBrush}" BorderThickness="{ThemeResource TextControlBorderThemeThickness}" CornerRadius="{ThemeResource ControlCornerRadius}" IsHitTestVisible="False"/>)")
+                LR"(<Border xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Background="{ThemeResource TextControlBackground}" IsHitTestVisible="False"/>)")
                 .as<Border>();
+        // Shown only on Home, where the field is a pill with no outline, like
+        // the Windows Settings search box (owner, 2026-11-21); the field's own
+        // border still shows focus and high contrast.
+        fieldBacking.CornerRadius(CornerRadiusHelper::FromUniformRadius(kHomeFieldCorner));
         fieldBacking.Visibility(newTab.enabled ? Visibility::Visible : Visibility::Collapsed);
         Grid::SetColumnSpan(fieldBacking, 5);
         Canvas::SetZIndex(fieldBacking, -2);
@@ -1558,6 +1589,7 @@ struct NativeAddress {
         toolbarRoot.Children().Append(toolbarRow);
         addressLayer = Canvas();
         newTab.Create(addressLayer);
+        newTab.fieldCorner = float(kHomeFieldCorner);
         newTab.fieldBounds = [this](winrt::Windows::Foundation::Rect& bounds) {
             if (!field.IsLoaded() || field.ActualWidth() <= 0) return false;
             const auto at = field.TransformToVisual(newTab.glowHost).TransformPoint({0, 0});
