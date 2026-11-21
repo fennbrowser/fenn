@@ -3,8 +3,10 @@ from pathlib import Path
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-DEVELOPMENT_ONLY = {"ac_add_options --enable-fenn-development-native-host"}
-RELEASE_ONLY = {"ac_add_options --enable-release", "ac_add_options MOZ_PGO=1",
+DEVELOPMENT_ONLY = {"ac_add_options --enable-fenn-development-native-host",
+                    "ac_add_options --enable-debug-symbols"}
+RELEASE_ONLY = {"ac_add_options --disable-debug-symbols",
+                "ac_add_options --enable-release", "ac_add_options MOZ_PGO=1",
                 "ac_add_options --enable-lto=cross", "export RUSTUP_TOOLCHAIN=1.95.0"}
 
 
