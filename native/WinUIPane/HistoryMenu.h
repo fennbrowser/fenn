@@ -1,11 +1,11 @@
 #pragma once
+#include "CommandMenuModel.h"
 #include "JsonValidation.h"
 #include "shell_core.h"
 
 // WinUI object lifetime only; Rust validates openings/actions, Firefox owns history.
 struct NativeHistoryMenu {
     using Object = winrt::Windows::Data::Json::JsonObject;
-    using Array = winrt::Windows::Data::Json::JsonArray;
     using Button = Microsoft::UI::Xaml::Controls::Button;
     ShellCore* core{};
     bool enabled{};
@@ -17,48 +17,18 @@ struct NativeHistoryMenu {
         lifetime.reset();
         if (flyout) flyout.Hide();
     }
-    static uint32_t Id(Object const& value, wchar_t const* key) {
-        auto n = NativeJson::RequireRevision(value, key);
-        if (n < 1 || n > UINT32_MAX) winrt::throw_hresult(E_INVALIDARG);
-        return uint32_t(n);
+    using Model = NativeCommandMenuModel;
+    // ShellCore decodes and validates the whole description (src/command_menu.rs).
+    static Model Read(Object const& snapshot) {
+        return Model::Read(snapshot, L"historyMenu", SHELL_COMMAND_MENU_KIND_HISTORY);
     }
-    static Object Read(Object const& snapshot) {
-        auto nav = snapshot.GetNamedObject(L"navigation", Object());
-        auto model = nav.GetNamedObject(L"historyMenu", Object());
-        model.GetNamedBoolean(L"enabled", false);
-        if (model.HasKey(L"closed") && NativeJson::RequireRevision(model, L"closed") > UINT32_MAX)
-            winrt::throw_hresult(E_INVALIDARG);
-        if (!model.HasKey(L"session")) return model;
-        Id(model, L"session");
-        Id(model, L"revision");
-        auto items = model.GetNamedArray(L"items");
-        if (items.Size() > 64) winrt::throw_hresult(E_INVALIDARG);
-        std::set<uint32_t> ids;
-        for (auto value : items) {
-            auto item = value.GetObject();
-            if (item.GetNamedBoolean(L"separator", false)) continue;
-            auto id = Id(item, L"id");
-            if (!ids.insert(id).second) winrt::throw_hresult(E_INVALIDARG);
-            NativeJson::RequireLength(item.GetNamedString(L"label"), 4096);
-            item.GetNamedBoolean(L"enabled");
-            item.GetNamedBoolean(L"navigable", false);
-        }
-        if (model.Stringify().size() > 65536) winrt::throw_hresult(E_INVALIDARG);
-        return model;
-    }
-    bool Resolve(Object const& model) {
-        if (!model.HasKey(L"session")) return false;
-        std::vector<uint32_t> ids;
-        for (auto value : model.GetNamedArray(L"items")) {
-            auto item = value.GetObject();
-            if (!item.GetNamedBoolean(L"separator", false) && item.GetNamedBoolean(L"enabled"))
-                ids.push_back(uint32_t(item.GetNamedNumber(L"id")));
-        }
-        auto fingerprint = model.Stringify();
+    bool Resolve(Model const& model) {
+        auto const& view = model.View();
+        if (!view.has_session) return false;
+        auto ids = model.Actions();
+        auto const& fingerprint = model.fingerprint;
         bool changed{};
-        winrt::check_hresult(shell_core_surface_menu_resolve(core, uint32_t(model.GetNamedNumber(L"session")),
-                                                             uint32_t(model.GetNamedNumber(L"revision")), ids.data(),
-                                                             ids.size(),
+        winrt::check_hresult(shell_core_surface_menu_resolve(core, view.session, view.revision, ids.data(), ids.size(),
                                                              reinterpret_cast<uint16_t const*>(fingerprint.c_str()),
                                                              fingerprint.size(), &changed) == SHELL_STATUS_OK
                                  ? S_OK
@@ -98,33 +68,27 @@ struct NativeHistoryMenu {
         flyout.ShowAt(button);
         if (dispatch) dispatch((L"history-menu:open:" + std::to_wstring(session)).c_str(), 0, button);
     }
-    void Apply(Object const& model, bool visible, Button const& button, bool publish) {
+    void Apply(Model const& model, bool visible, Button const& button, bool publish) {
+        auto const& view = model.View();
         using namespace Microsoft::UI::Xaml;
         using namespace Microsoft::UI::Xaml::Controls;
-        enabled = visible && model.GetNamedBoolean(L"enabled", false);
+        enabled = visible && view.enabled;
         if (!enabled) {
             if (opening || flyout) Close();
             return;
         }
-        if (opening && model.GetNamedNumber(L"closed", 0) == opening) {
+        if (opening && view.has_closed && view.closed == opening) {
             Close();
             return;
         }
-        if (!model.HasKey(L"session")) {
+        if (!view.has_session) {
             if (opening && flyout && flyout.Items().Size() > 1) Close();
             return;
         }
-        const auto session = uint32_t(model.GetNamedNumber(L"session")),
-                   revision = uint32_t(model.GetNamedNumber(L"revision"));
+        const auto session = view.session, revision = view.revision;
         if (!publish || !opening || opening != session || !flyout || !flyout.IsOpen()) return;
-        std::vector<uint32_t> ids;
-        auto entries = model.GetNamedArray(L"items");
-        for (auto v : entries) {
-            auto i = v.GetObject();
-            if (!i.GetNamedBoolean(L"separator", false) && i.GetNamedBoolean(L"enabled"))
-                ids.push_back(uint32_t(i.GetNamedNumber(L"id")));
-        }
-        const auto fingerprint = model.Stringify();
+        auto ids = model.Actions();
+        auto const& fingerprint = model.fingerprint;
         bool changed{};
         winrt::check_hresult(shell_core_surface_menu_accept(core, session, revision, ids.data(), ids.size(),
                                                             reinterpret_cast<uint16_t const*>(fingerprint.c_str()),
@@ -133,16 +97,15 @@ struct NativeHistoryMenu {
                                  : E_INVALIDARG);
         if (!changed) return;
         flyout.Items().Clear();
-        for (auto v : entries) {
-            auto entry = v.GetObject();
-            if (entry.GetNamedBoolean(L"separator", false)) {
+        for (auto const& entry : model) {
+            if (entry.separator) {
                 flyout.Items().Append(MenuFlyoutSeparator());
                 continue;
             }
             MenuFlyoutItem item;
-            item.Text(entry.GetNamedString(L"label"));
-            item.IsEnabled(entry.GetNamedBoolean(L"enabled"));
-            auto id = uint32_t(entry.GetNamedNumber(L"id"));
+            item.Text(Model::Label(entry));
+            item.IsEnabled(entry.enabled);
+            auto id = entry.id;
             Automation::AutomationProperties::SetAutomationId(item, L"FennHistoryMenu-" + winrt::to_hstring(id));
             auto invoke = [this, button, session, revision, id, alive = std::weak_ptr<int>(lifetime)](bool middle) {
                 if (alive.expired()) return;
@@ -161,7 +124,7 @@ struct NativeHistoryMenu {
                 if (middle && flyout) flyout.Hide();
             };
             item.Click([invoke](auto const&, auto const&) { invoke(false); });
-            if (entry.GetNamedBoolean(L"navigable", false))
+            if (entry.navigable)
                 item.AddHandler(UIElement::PointerReleasedEvent(),
                                 winrt::box_value(winrt::Microsoft::UI::Xaml::Input::PointerEventHandler(
                                     [invoke](auto const&, auto const& args) {

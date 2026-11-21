@@ -24,7 +24,7 @@
  layout or meaning of anything in [`ffi`] changes; the native host refuses to
  use a core whose version it was not compiled against.
  */
-#define SHELL_CORE_ABI_VERSION 104
+#define SHELL_CORE_ABI_VERSION 105
 
 #define MAX_EDIT_ID 9007199254740991
 
@@ -40,6 +40,15 @@
 #define MAX_LABEL 512
 
 #define MAX_KEY 64
+
+#define MAX_TOOLTIP 512
+
+/*
+ Back/Forward page icons, the address bar's icon budget.
+ */
+#define MAX_IMAGE_DIMENSION 32
+
+#define MAX_IMAGE_PIXELS 8192
 
 #define MAX_TRANSFERS 256
 
@@ -569,7 +578,7 @@ typedef uint32_t ShellWindowHostOperation;
 #endif // __cplusplus
 
 /*
- The menus that share this shape. The numeric values cross the C boundary.
+ The menus decoded here. The numeric values cross the C boundary.
  */
 enum ShellCommandMenuKind
 #if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
@@ -579,12 +588,50 @@ enum ShellCommandMenuKind
   SHELL_COMMAND_MENU_KIND_DEVELOPER = 1,
   SHELL_COMMAND_MENU_KIND_PROFILE = 2,
   SHELL_COMMAND_MENU_KIND_OVERFLOW = 3,
+  SHELL_COMMAND_MENU_KIND_BACK_FORWARD = 4,
+  SHELL_COMMAND_MENU_KIND_HISTORY = 5,
+  SHELL_COMMAND_MENU_KIND_TAB_GROUPS = 6,
 };
 #ifndef __cplusplus
 #if __STDC_VERSION__ >= 202311L
 typedef enum ShellCommandMenuKind ShellCommandMenuKind;
 #else
 typedef uint32_t ShellCommandMenuKind;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+/*
+ What a row is. Every menu but Tab Groups uses only `Item`. The numeric
+ values cross the C boundary.
+ */
+enum ShellCommandMenuRole
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : uint32_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+  SHELL_COMMAND_MENU_ROLE_ITEM = 0,
+  /*
+   Tab Groups: the create command, always first.
+   */
+  SHELL_COMMAND_MENU_ROLE_CREATE = 1,
+  /*
+   Tab Groups: one group; its context commands follow it.
+   */
+  SHELL_COMMAND_MENU_ROLE_GROUP = 2,
+  /*
+   Tab Groups: a context command of the preceding group.
+   */
+  SHELL_COMMAND_MENU_ROLE_CONTEXT = 3,
+  /*
+   Tab Groups: the optional "more" command, always last.
+   */
+  SHELL_COMMAND_MENU_ROLE_MORE = 4,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum ShellCommandMenuRole ShellCommandMenuRole;
+#else
+typedef uint32_t ShellCommandMenuRole;
 #endif // __STDC_VERSION__ >= 202311L
 #endif // __cplusplus
 
@@ -942,10 +989,15 @@ typedef struct {
 } ShellRgb;
 
 /*
- One row of a decoded command menu. Strings are UTF-16, not terminated,
- and live as long as the owning menu. A separator carries no other field.
+ One row of a decoded menu. Strings are UTF-16, not terminated, and live as
+ long as the owning menu. A separator carries no other field. `role` is a
+ `ShellCommandMenuRole`; only Tab Groups uses roles other than `Item`.
+ `tooltip` and the image are Back/Forward's (no image: zero size, null
+ pixels; pixels are `image_width * image_height * 4` bytes as published);
+ `navigable` is History's.
  */
 typedef struct {
+  uint32_t role;
   bool separator;
   uint32_t id;
   const uint16_t *key;
@@ -955,6 +1007,13 @@ typedef struct {
   bool enabled;
   bool checked;
   bool checkable;
+  const uint16_t *tooltip;
+  uintptr_t tooltip_len;
+  bool navigable;
+  uint32_t image_width;
+  uint32_t image_height;
+  const uint8_t *image_pixels;
+  uintptr_t image_pixels_len;
 } ShellCommandMenuItem;
 
 /*
@@ -972,6 +1031,13 @@ typedef struct {
   uint32_t revision;
   const uint16_t *label;
   uintptr_t label_len;
+  /*
+   Tab Groups' empty-state heading and text; empty elsewhere.
+   */
+  const uint16_t *empty_title;
+  uintptr_t empty_title_len;
+  const uint16_t *empty_description;
+  uintptr_t empty_description_len;
   const ShellCommandMenuItem *items;
   uintptr_t item_count;
   const uint32_t *actions;
@@ -2207,7 +2273,7 @@ ShellRgb shell_core_color_lift(ShellRgb color, bool dark);
 bool shell_core_color_neutral(ShellRgb color);
 
 /*
- Decode and fully validate one command menu description: the UTF-16 JSON
+ Decode and fully validate one toolbar menu description: the UTF-16 JSON
  object Firefox publishes for `kind` (a `ShellCommandMenuKind`), `{}` when
  absent. `Rejected` refuses the publication that carried it; `*out` is set
  only on `Ok`. No core handle: any thread may call this.
