@@ -105,22 +105,19 @@ struct NativeAddress {
         double width = (std::max)(0.0, addressSlot.ActualWidth() - 16);
         double left = point.X + 8, top = point.Y + 4, column = width;
         if (newTab.enabled) {
-            // Home: a centred content column. Greeting, subline, editor,
-            // Shortcuts and cards form one group, centred vertically below the
-            // 40-DIP toolbar so spare space splits evenly above and below it;
-            // never closer to the toolbar than 32 DIP. A group too tall to fit
-            // scrolls below the editor instead.
+            // Home: a centred content column, top-aligned (owner, 2026-11-20):
+            // the greeting sits kTopGap below the 40-DIP toolbar at every
+            // window height, so the editor never moves when rows load or a
+            // card empties. A group too tall to fit scrolls below the editor.
             column = (std::min)(1000.0, (std::max)(0.0, toolbarRoot.ActualWidth() - 48));
-            width = (std::min)(720.0, column);
+            // The editor spans the content column, like everything below it.
+            width = column;
             left = (toolbarRoot.ActualWidth() - column) / 2;
             constexpr double toolbar = 40;
-            const double block = newTab.LayoutBlock(column, presenting);
-            const double group = NativeNewTabPage::kHeroAbove + kHomeFieldHeight +
-                                 (block > 0 ? NativeNewTabPage::kContentGap + block : 0);
-            const double spare = toolbarRoot.ActualHeight() - toolbar - group;
-            top = toolbar + (std::max)(32.0, spare / 2) + NativeNewTabPage::kHeroAbove;
+            newTab.LayoutBlock(column, presenting);
+            top = toolbar + NativeNewTabPage::kTopGap + NativeNewTabPage::kHeroAbove;
             // Every pass: the column can change while the editor stays put
-            // (windows 768-1048 DIP wide keep a 720-DIP editor at left 24).
+            // (the column is the window less 24 DIP each side, at most 1000).
             // Arrange writes only what changed.
             newTab.Arrange(toolbarRoot.ActualHeight(), top, kHomeFieldHeight, left, column);
         }
