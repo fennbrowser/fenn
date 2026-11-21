@@ -656,6 +656,25 @@ test("Recent reads Firefox's saved preview image URL and keeps only http(s) ones
   assert.equal(rows[1].previewUrl,undefined);
 });
 
+test("each newly opened tab gets its own arrival number, kept after focus enters",()=>{
+  const f=fixture();
+  assert.equal(f.model.snapshot().arrival,0);
+  const tab={linkedBrowser:f.browser};
+  f.model.tabsChanged({type:"TabOpen",target:tab});
+  f.model.changed({type:"TabSelect",target:tab});
+  assert.equal(f.model.snapshot().arrival,1);
+  f.model.focusEntered();
+  const after=f.model.snapshot();
+  assert.equal(after.animate,false);assert.equal(after.arrival,1);
+  // Selecting it again (not newly opened) keeps its number.
+  f.model.changed({type:"TabSelect",target:tab});
+  assert.equal(f.model.snapshot().arrival,1);
+  const second={linkedBrowser:f.browser};
+  f.model.tabsChanged({type:"TabOpen",target:second});
+  f.model.changed({type:"TabSelect",target:second});
+  assert.equal(f.model.snapshot().arrival,2);
+});
+
 const card=(name,hidden,extra={})=>({version:1,command:"newtab-home-card",session:"session-1",card:name,hidden,...extra});
 
 test("Home's edit mode hides and shows its cards through their preferences",()=>{
