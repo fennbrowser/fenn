@@ -19,6 +19,7 @@ ac_add_options --with-app-name=fenn
 ac_add_options --disable-updater
 ac_add_options --disable-crashreporter
 ac_add_options --enable-optimize
+ac_add_options --with-ccache=sccache
 ac_add_options --disable-debug-symbols
 # Release-engineering defaults instead of developer ones (on a Nightly pin
 # configure would otherwise choose developer options).

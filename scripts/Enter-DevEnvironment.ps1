@@ -11,6 +11,7 @@ $env:NUGET_PACKAGES = Join-Path $sharedCache 'nuget/packages'
 $env:NUGET_HTTP_CACHE_PATH = Join-Path $sharedCache 'nuget/http'
 $env:PIP_CACHE_DIR = Join-Path $sharedCache 'pip'
 $env:SCCACHE_DIR = Join-Path $projectRoot '.cache/sccache'
+if (-not $env:SCCACHE_CACHE_SIZE) { $env:SCCACHE_CACHE_SIZE = '40G' }
 foreach ($cachePath in @($env:MOZBUILD_STATE_PATH, $env:CARGO_HOME, $env:RUSTUP_HOME,
     $env:NUGET_PACKAGES, $env:NUGET_HTTP_CACHE_PATH, $env:PIP_CACHE_DIR, $env:SCCACHE_DIR)) {
     New-Item -ItemType Directory -Force -Path $cachePath | Out-Null
