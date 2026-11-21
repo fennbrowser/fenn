@@ -1,4 +1,5 @@
 #pragma once
+#include "CommandMenuModel.h"
 #include "JsonValidation.h"
 #include "shell_core.h"
 
@@ -19,59 +20,19 @@ struct NativeDeveloperMenu {
         lifetime.reset();
         Close();
     }
-    static uint32_t Id(Object const& value, wchar_t const* key) {
-        auto n = NativeJson::RequireRevision(value, key);
-        if (!n || n > UINT32_MAX) winrt::throw_hresult(E_INVALIDARG);
-        return uint32_t(n);
+    using Model = NativeCommandMenuModel;
+    // ShellCore decodes and validates the whole description (src/command_menu.rs).
+    static Model Read(Object const& snapshot) {
+        return Model::Read(snapshot, L"developerMenu", SHELL_COMMAND_MENU_KIND_DEVELOPER);
     }
-    static Object Read(Object const& snapshot) {
-        auto model = snapshot.GetNamedObject(L"navigation", Object()).GetNamedObject(L"developerMenu", Object());
-        model.GetNamedBoolean(L"enabled", false);
-        if (model.HasKey(L"closed") && NativeJson::RequireRevision(model, L"closed") > UINT32_MAX)
-            winrt::throw_hresult(E_INVALIDARG);
-        if (!model.HasKey(L"session")) return model;
-        Id(model, L"session");
-        Id(model, L"revision");
-        NativeJson::RequireLength(model.GetNamedString(L"label"), 512);
-        auto entries = model.GetNamedArray(L"items");
-        if (entries.Size() > 64) winrt::throw_hresult(E_INVALIDARG);
-        std::set<uint32_t> ids;
-        std::set<winrt::hstring> keys;
-        for (auto value : entries) {
-            auto item = value.GetObject();
-            if (item.GetNamedBoolean(L"separator", false)) continue;
-            if (!ids.insert(Id(item, L"id")).second) winrt::throw_hresult(E_INVALIDARG);
-            const auto key = item.GetNamedString(L"key");
-            if (key.empty() || key.size() > 64 || !keys.insert(key).second) winrt::throw_hresult(E_INVALIDARG);
-            for (wchar_t c : key)
-                if (!((c >= L'a' && c <= L'z') || (c >= L'0' && c <= L'9') || c == L'-'))
-                    winrt::throw_hresult(E_INVALIDARG);
-            const auto label = item.GetNamedString(L"label");
-            if (label.empty()) winrt::throw_hresult(E_INVALIDARG);
-            NativeJson::RequireLength(label, 512);
-            item.GetNamedBoolean(L"enabled");
-            item.GetNamedBoolean(L"checked");
-            item.GetNamedBoolean(L"checkable");
-        }
-        if (model.Stringify().size() > 65536) winrt::throw_hresult(E_INVALIDARG);
-        return model;
-    }
-    static std::vector<uint32_t> Actions(Object const& model) {
-        std::vector<uint32_t> ids;
-        for (auto value : model.GetNamedArray(L"items")) {
-            auto item = value.GetObject();
-            if (!item.GetNamedBoolean(L"separator", false) && item.GetNamedBoolean(L"enabled"))
-                ids.push_back(Id(item, L"id"));
-        }
-        return ids;
-    }
-    bool Resolve(Object const& model) {
-        if (!model.HasKey(L"session")) return false;
-        auto ids = Actions(model);
-        auto fingerprint = model.Stringify();
+    bool Resolve(Model const& model) {
+        auto const& view = model.View();
+        if (!view.has_session) return false;
+        auto ids = model.Actions();
+        auto const& fingerprint = model.fingerprint;
         bool changed{};
-        winrt::check_hresult(shell_core_developer_menu_resolve(core, Id(model, L"session"), Id(model, L"revision"),
-                                                               ids.data(), ids.size(),
+        winrt::check_hresult(shell_core_developer_menu_resolve(core, view.session, view.revision, ids.data(),
+                                                               ids.size(),
                                                                reinterpret_cast<uint16_t const*>(fingerprint.c_str()),
                                                                fingerprint.size(), &changed) == SHELL_STATUS_OK
                                  ? S_OK
@@ -108,18 +69,19 @@ struct NativeDeveloperMenu {
         openingLifetime = std::make_shared<int>(0);
         dispatch((L"developer-menu:open:" + std::to_wstring(session)).c_str(), 0, button);
     }
-    void Apply(Object const& model, bool visible, bool publish) {
+    void Apply(Model const& model, bool visible, bool publish) {
+        auto const& view = model.View();
         using namespace Microsoft::UI::Xaml;
         using namespace Microsoft::UI::Xaml::Controls;
-        enabled = visible && model.GetNamedBoolean(L"enabled", false);
-        if (!enabled || (opening && model.GetNamedNumber(L"closed", 0) == opening)) {
+        enabled = visible && view.enabled;
+        if (!enabled || (opening && view.has_closed && view.closed == opening)) {
             Close();
             return;
         }
-        if (!publish || !opening || !model.HasKey(L"session") || Id(model, L"session") != opening) return;
-        const auto session = opening, revision = Id(model, L"revision");
-        auto ids = Actions(model);
-        auto fingerprint = model.Stringify();
+        if (!publish || !opening || !view.has_session || view.session != opening) return;
+        const auto session = opening, revision = view.revision;
+        auto ids = model.Actions();
+        auto const& fingerprint = model.fingerprint;
         bool changed{};
         winrt::check_hresult(shell_core_developer_menu_accept(core, session, revision, ids.data(), ids.size(),
                                                               reinterpret_cast<uint16_t const*>(fingerprint.c_str()),
@@ -135,7 +97,7 @@ struct NativeDeveloperMenu {
         flyout.Placement(anchor.FlowDirection() == FlowDirection::RightToLeft
                              ? Primitives::FlyoutPlacementMode::BottomEdgeAlignedLeft
                              : Primitives::FlyoutPlacementMode::BottomEdgeAlignedRight);
-        Automation::AutomationProperties::SetName(flyout, model.GetNamedString(L"label"));
+        Automation::AutomationProperties::SetName(flyout, model.Label());
         flyout.Closed([this, session, alive = std::weak_ptr<int>(lifetime)](auto const&, auto const&) {
             if (alive.expired() || opening != session) return;
             auto send = std::move(afterClose);
@@ -149,14 +111,13 @@ struct NativeDeveloperMenu {
             flyout = nullptr;
             anchor = nullptr;
         });
-        for (auto value : model.GetNamedArray(L"items")) {
-            auto entry = value.GetObject();
-            if (entry.GetNamedBoolean(L"separator", false)) {
+        for (auto const& entry : model) {
+            if (entry.separator) {
                 flyout.Items().Append(MenuFlyoutSeparator());
                 continue;
             }
-            auto id = Id(entry, L"id");
-            auto key = entry.GetNamedString(L"key");
+            auto id = entry.id;
+            auto key = Model::Key(entry);
             auto modifiers = std::make_shared<uint32_t>(0);
             auto activate = [this, session, revision, id, modifiers, alive = std::weak_ptr<int>(lifetime),
                              current = std::weak_ptr<int>(openingLifetime)](auto const&, auto const&) {
@@ -174,17 +135,17 @@ struct NativeDeveloperMenu {
                 flyout.Hide();
             };
             MenuFlyoutItemBase base{nullptr};
-            if (entry.GetNamedBoolean(L"checkable")) {
+            if (entry.checkable) {
                 ToggleMenuFlyoutItem item;
-                item.Text(entry.GetNamedString(L"label"));
-                item.IsChecked(entry.GetNamedBoolean(L"checked"));
-                item.IsEnabled(entry.GetNamedBoolean(L"enabled"));
+                item.Text(Model::Label(entry));
+                item.IsChecked(entry.checked);
+                item.IsEnabled(entry.enabled);
                 item.Click(activate);
                 base = item;
             } else {
                 MenuFlyoutItem item;
-                item.Text(entry.GetNamedString(L"label"));
-                item.IsEnabled(entry.GetNamedBoolean(L"enabled"));
+                item.Text(Model::Label(entry));
+                item.IsEnabled(entry.enabled);
                 item.Click(activate);
                 base = item;
             }

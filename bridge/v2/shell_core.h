@@ -24,13 +24,22 @@
  layout or meaning of anything in [`ffi`] changes; the native host refuses to
  use a core whose version it was not compiled against.
  */
-#define SHELL_CORE_ABI_VERSION 103
+#define SHELL_CORE_ABI_VERSION 104
 
 #define MAX_EDIT_ID 9007199254740991
 
 #define MAX_FINGERPRINT ((6 * 1024) * 1024)
 
 #define MAX_ADDRESS_SECTION_FINGERPRINT ((6 * 1024) * 1024)
+
+/*
+ UTF-16 code units, the bound unit Firefox's sessions and the presenter use.
+ */
+#define MAX_DESCRIPTION 65536
+
+#define MAX_LABEL 512
+
+#define MAX_KEY 64
 
 #define MAX_TRANSFERS 256
 
@@ -224,8 +233,6 @@
 #define STARTUP_BROWSER_ROWS 4096
 
 #define MAX_ACTIONS 256
-
-#define MAX_DESCRIPTION 65536
 
 #define MAX_TOOLBAR_FINGERPRINT ((6 * 1024) * 1024)
 
@@ -560,6 +567,33 @@ typedef enum ShellWindowHostOperation ShellWindowHostOperation;
 typedef uint32_t ShellWindowHostOperation;
 #endif // __STDC_VERSION__ >= 202311L
 #endif // __cplusplus
+
+/*
+ The menus that share this shape. The numeric values cross the C boundary.
+ */
+enum ShellCommandMenuKind
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : uint32_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+  SHELL_COMMAND_MENU_KIND_DEVELOPER = 1,
+  SHELL_COMMAND_MENU_KIND_PROFILE = 2,
+  SHELL_COMMAND_MENU_KIND_OVERFLOW = 3,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum ShellCommandMenuKind ShellCommandMenuKind;
+#else
+typedef uint32_t ShellCommandMenuKind;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+/*
+ A decoded command menu (`crate::command_menu`), owned by ShellCore. The
+ host reads it through [`ShellCommandMenuView`] and releases it with
+ `shell_core_command_menu_release`. Opaque to C.
+ */
+typedef struct ShellCommandMenu ShellCommandMenu;
 
 /*
  Opaque per-endpoint state. One per native shell surface.
@@ -906,6 +940,43 @@ typedef struct {
   uint8_t g;
   uint8_t b;
 } ShellRgb;
+
+/*
+ One row of a decoded command menu. Strings are UTF-16, not terminated,
+ and live as long as the owning menu. A separator carries no other field.
+ */
+typedef struct {
+  bool separator;
+  uint32_t id;
+  const uint16_t *key;
+  uintptr_t key_len;
+  const uint16_t *label;
+  uintptr_t label_len;
+  bool enabled;
+  bool checked;
+  bool checkable;
+} ShellCommandMenuItem;
+
+/*
+ A decoded command menu. `has_session` is false while Firefox describes no
+ opening; then only `enabled`, `preserve_address` and `closed` are meaningful.
+ `actions` are the enabled item IDs in order. Pointers live as long as the menu.
+ */
+typedef struct {
+  bool enabled;
+  bool preserve_address;
+  bool has_closed;
+  uint32_t closed;
+  bool has_session;
+  uint32_t session;
+  uint32_t revision;
+  const uint16_t *label;
+  uintptr_t label_len;
+  const ShellCommandMenuItem *items;
+  uintptr_t item_count;
+  const uint32_t *actions;
+  uintptr_t action_count;
+} ShellCommandMenuView;
 
 /*
  A JSON number the host read without interpreting; `present` is false when
@@ -2134,6 +2205,37 @@ ShellRgb shell_core_color_lift(ShellRgb color, bool dark);
  Whether the colour is too close to grey to have a usable hue.
  */
 bool shell_core_color_neutral(ShellRgb color);
+
+/*
+ Decode and fully validate one command menu description: the UTF-16 JSON
+ object Firefox publishes for `kind` (a `ShellCommandMenuKind`), `{}` when
+ absent. `Rejected` refuses the publication that carried it; `*out` is set
+ only on `Ok`. No core handle: any thread may call this.
+
+ # Safety
+ `json` must be readable for `len` units (or null with zero length) and
+ `out` writable.
+ */
+ShellStatus shell_core_command_menu_decode(uint32_t kind,
+                                           const uint16_t *json,
+                                           uintptr_t len,
+                                           ShellCommandMenu **out);
+
+/*
+ The decoded contents; null for a null menu.
+
+ # Safety
+ `menu` must be null or a live menu from `shell_core_command_menu_decode`.
+ */
+const ShellCommandMenuView *shell_core_command_menu_view(const ShellCommandMenu *menu);
+
+/*
+ Release a decoded menu. Null is ignored.
+
+ # Safety
+ `menu` must be null or a live menu, released once.
+ */
+void shell_core_command_menu_release(ShellCommandMenu *menu);
 
 /*
  Validate a strip publication's envelope before the host stages anything.
