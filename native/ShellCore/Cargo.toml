@@ -19,3 +19,20 @@ opt-level = 2
 debug = false
 
 [dependencies]
+# Firefox's vendored copies (upstream/firefox/third_party/rust): offline, and the
+# same code the pinned Firefox ships. A Firefox rebase can move these versions;
+# then refresh the lock with `cargo update --offline`.
+serde_json = { path = "../../upstream/firefox/third_party/rust/serde_json" }
+
+[patch.crates-io]
+# Every crate serde_json's lockfile entry names, so nothing resolves from a registry.
+itoa = { path = "../../upstream/firefox/third_party/rust/itoa" }
+memchr = { path = "../../upstream/firefox/third_party/rust/memchr" }
+proc-macro2 = { path = "../../upstream/firefox/third_party/rust/proc-macro2" }
+quote = { path = "../../upstream/firefox/third_party/rust/quote" }
+serde = { path = "../../upstream/firefox/third_party/rust/serde" }
+serde_core = { path = "../../upstream/firefox/third_party/rust/serde_core" }
+serde_derive = { path = "../../upstream/firefox/third_party/rust/serde_derive" }
+syn = { path = "../../upstream/firefox/third_party/rust/syn" }
+unicode-ident = { path = "../../upstream/firefox/third_party/rust/unicode-ident" }
+zmij = { path = "../../upstream/firefox/third_party/rust/zmij" }
