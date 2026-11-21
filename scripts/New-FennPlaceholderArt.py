@@ -8,12 +8,24 @@ glyphs are generic window and new-tab outlines. The about dialog's wordmark is
 the product name in the system font.
 
 It writes every image Firefox's Windows branding uses, at the sizes upstream's
-directory uses. Pure Python (no Pillow), deterministic output. Replace the
-generated files with the final brand assets when they are provided.
+directory uses, and the macOS bundle's .icns icons. Pure Python (no Pillow),
+deterministic output. Replace the generated files with the final brand assets
+when they are provided.
+
+The macOS bundle also needs Assets.car, a compiled asset catalog that only
+Xcode's actool can produce. `--assets-car` (macOS with Xcode installed) compiles
+it from the same placeholder as an `AppIcon` icon set, the name Firefox's
+Info.plist requests, and writes nothing else; other runs leave the committed
+Assets.car untouched.
 """
+import argparse
+import json
 import math
+import os
 from pathlib import Path
 import struct
+import subprocess
+import tempfile
 import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -140,6 +152,22 @@ def ico_bytes(images):
     return struct.pack("<HHH", 0, 1, len(images)) + b"".join(entries) + b"".join(blobs)
 
 
+# PNG-backed .icns element types by pixel size (1x and 2x slots share sizes).
+ICNS_TYPES = ((b"icp4", 16), (b"icp5", 32), (b"ic11", 32), (b"ic12", 64), (b"ic07", 128),
+              (b"ic08", 256), (b"ic13", 256), (b"ic09", 512), (b"ic14", 512), (b"ic10", 1024))
+
+
+def icns_bytes(image):
+    """A macOS .icns of PNG elements; image(size) returns rows for that size."""
+    pngs = {}
+    body = b""
+    for tag, size in ICNS_TYPES:
+        if size not in pngs:
+            pngs[size] = png_bytes(image(size))
+        body += tag + struct.pack(">I", 8 + len(pngs[size])) + pngs[size]
+    return b"icns" + struct.pack(">I", 8 + len(body)) + body
+
+
 def bmp_bytes(rows, background):
     """A 24-bit BMP for the NSIS installer, flattened onto `background`."""
     height, width = len(rows), len(rows[0])
@@ -186,7 +214,39 @@ def write(relative, data):
     print(f"wrote {relative}")
 
 
+def assets_car(icon):
+    """Compile Assets.car with Xcode's actool from an AppIcon icon set."""
+    images, files = [], {}
+    for size in (16, 32, 128, 256, 512):
+        for scale in (1, 2):
+            name = f"icon_{size}x{size}{'@2x' if scale == 2 else ''}.png"
+            files[name] = png_bytes(icon(size * scale))
+            images.append({"idiom": "mac", "size": f"{size}x{size}", "scale": f"{scale}x", "filename": name})
+    env = os.environ.copy()
+    env.setdefault("DEVELOPER_DIR", "/Applications/Xcode.app/Contents/Developer")
+    with tempfile.TemporaryDirectory() as work:
+        work = Path(work)
+        iconset = work / "Assets.xcassets/AppIcon.appiconset"
+        iconset.mkdir(parents=True)
+        info = {"author": "xcode", "version": 1}
+        (work / "Assets.xcassets/Contents.json").write_text(json.dumps({"info": info}), encoding="utf-8")
+        (iconset / "Contents.json").write_text(json.dumps({"images": images, "info": info}), encoding="utf-8")
+        for name, data in files.items():
+            (iconset / name).write_bytes(data)
+        out = work / "out"
+        out.mkdir()
+        subprocess.run(["xcrun", "actool", str(work / "Assets.xcassets"), "--compile", str(out),
+                        "--platform", "macosx", "--minimum-deployment-target", "11.0",
+                        "--app-icon", "AppIcon", "--output-partial-info-plist", str(work / "partial.plist"),
+                        "--errors", "--warnings"], env=env, check=True, stdout=subprocess.DEVNULL)
+        return (out / "Assets.car").read_bytes()
+
+
 def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--assets-car", action="store_true",
+                        help="Also compile the macOS Assets.car (needs macOS with Xcode)")
+    args = parser.parse_args()
     cache = {}
 
     def icon(size, color=NEUTRAL, scale=1.0, width=None, height=None, background=None):
@@ -194,6 +254,12 @@ def main():
         if key not in cache:
             cache[key] = render(size, color, scale, width, height, background)
         return cache[key]
+
+    if args.assets_car:
+        # Only Assets.car: PNG bytes depend on the platform's zlib, so the other
+        # committed files are regenerated on Windows, where they were made.
+        write("Assets.car", assets_car(icon))
+        return
 
     for size in (16, 22, 24, 32, 48, 64, 128, 256):
         write(f"default{size}.png", png_bytes(icon(size)))
@@ -204,6 +270,8 @@ def main():
     write("document_pdf.ico", ico_bytes([document(256)]))
     write("newwindow.ico", ico_bytes([glyph(s, "window") for s in (16, 32)]))
     write("newtab.ico", ico_bytes([glyph(s, "tab") for s in (16, 32)]))
+    write("firefox.icns", icns_bytes(icon))
+    write("document.icns", icns_bytes(document))
     write("VisualElements_150.png", png_bytes(icon(300, scale=0.6)))
     write("VisualElements_70.png", png_bytes(icon(142, scale=0.6)))
     write("PrivateBrowsing_150.png", png_bytes(icon(300, PRIVATE, scale=0.6)))
