@@ -1558,6 +1558,12 @@ struct NativeAddress {
         toolbarRoot.Children().Append(toolbarRow);
         addressLayer = Canvas();
         newTab.Create(addressLayer);
+        newTab.fieldBounds = [this](winrt::Windows::Foundation::Rect& bounds) {
+            if (!field.IsLoaded() || field.ActualWidth() <= 0) return false;
+            const auto at = field.TransformToVisual(newTab.glowHost).TransformPoint({0, 0});
+            bounds = {at.X, at.Y, float(field.ActualWidth()), float(field.ActualHeight())};
+            return true;
+        };
         // A change in the content's height (shortcuts wrapping, cards
         // appearing) re-centres the whole Home group: the layout pass that
         // changes it raises LayoutUpdated, which runs ArrangeEditor.
