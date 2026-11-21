@@ -1,13 +1,18 @@
 #pragma once
+#include <winrt/Microsoft.UI.Xaml.Media.Imaging.h>
 #include <winrt/Windows.Data.Json.h>
+#include <winrt/Windows.Storage.Streams.h>
+
+#include <cstring>
 
 #include <memory>
 #include <vector>
 
 #include "shell_core.h"
 
-// A command menu publication (Developer, Profile or Overflow), decoded and
-// fully validated by ShellCore (src/command_menu.rs). The presenter reads typed
+// A toolbar menu publication (Developer, Profile, Overflow, Back/Forward,
+// History or Tab Groups), decoded and fully validated by ShellCore
+// (src/command_menu.rs). The presenter reads typed
 // rows and builds controls only. The description text is kept as the
 // fingerprint ShellCore's surface-menu streams compare for replays.
 struct NativeCommandMenuModel {
@@ -43,4 +48,19 @@ struct NativeCommandMenuModel {
     winrt::hstring Label() const { return Text(View().label, View().label_len); }
     static winrt::hstring Key(ShellCommandMenuItem const& item) { return Text(item.key, item.key_len); }
     static winrt::hstring Label(ShellCommandMenuItem const& item) { return Text(item.label, item.label_len); }
+    static winrt::hstring Tooltip(ShellCommandMenuItem const& item) { return Text(item.tooltip, item.tooltip_len); }
+    winrt::hstring EmptyTitle() const { return Text(View().empty_title, View().empty_title_len); }
+    winrt::hstring EmptyDescription() const { return Text(View().empty_description, View().empty_description_len); }
+    // Back/Forward page icon, already validated and decoded by ShellCore;
+    // null when the row has none.
+    static winrt::Microsoft::UI::Xaml::Media::Imaging::WriteableBitmap Image(ShellCommandMenuItem const& item) {
+        if (!item.image_pixels || !item.image_width || !item.image_height) return nullptr;
+        winrt::Microsoft::UI::Xaml::Media::Imaging::WriteableBitmap bitmap(int(item.image_width),
+                                                                           int(item.image_height));
+        auto buffer = bitmap.PixelBuffer();
+        if (buffer.Length() != item.image_pixels_len) winrt::throw_hresult(E_INVALIDARG);
+        std::memcpy(buffer.data(), item.image_pixels, item.image_pixels_len);
+        bitmap.Invalidate();
+        return bitmap;
+    }
 };

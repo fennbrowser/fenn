@@ -1,4 +1,5 @@
 #pragma once
+#include "CommandMenuModel.h"
 #include "JsonValidation.h"
 #include "shell_core.h"
 
@@ -20,69 +21,19 @@ struct NativeTabGroupsMenu {
         lifetime.reset();
         Close();
     }
-    static uint32_t Id(Object const& value, wchar_t const* key) {
-        auto n = NativeJson::RequireRevision(value, key);
-        if (!n || n > UINT32_MAX) winrt::throw_hresult(E_INVALIDARG);
-        return uint32_t(n);
+    using Model = NativeCommandMenuModel;
+    // ShellCore decodes and validates the whole description (src/command_menu.rs).
+    static Model Read(Object const& snapshot) {
+        return Model::Read(snapshot, L"tabGroupsMenu", SHELL_COMMAND_MENU_KIND_TAB_GROUPS);
     }
-    static Object Read(Object const& snapshot) {
-        auto model = snapshot.GetNamedObject(L"navigation", Object()).GetNamedObject(L"tabGroupsMenu", Object());
-        model.GetNamedBoolean(L"enabled", false);
-        if (model.HasKey(L"closed") && NativeJson::RequireRevision(model, L"closed") > UINT32_MAX)
-            winrt::throw_hresult(E_INVALIDARG);
-        if (!model.HasKey(L"session")) return model;
-        Id(model, L"session");
-        Id(model, L"revision");
-        for (auto key : {L"label", L"emptyTitle", L"emptyDescription"})
-            NativeJson::RequireLength(model.GetNamedString(key), 512);
-        std::set<uint32_t> ids;
-        std::set<winrt::hstring> keys;
-        auto command = [&](Object const& entry) {
-            if (!ids.insert(Id(entry, L"id")).second) winrt::throw_hresult(E_INVALIDARG);
-            auto key = entry.GetNamedString(L"key"), label = entry.GetNamedString(L"label");
-            if (key.empty() || key.size() > 64 || !keys.insert(key).second || label.empty())
-                winrt::throw_hresult(E_INVALIDARG);
-            for (wchar_t c : key)
-                if (!((c >= L'a' && c <= L'z') || (c >= L'0' && c <= L'9') || c == L'-'))
-                    winrt::throw_hresult(E_INVALIDARG);
-            NativeJson::RequireLength(label, 512);
-            entry.GetNamedBoolean(L"enabled");
-        };
-        command(model.GetNamedObject(L"create"));
-        if (model.HasKey(L"more")) command(model.GetNamedObject(L"more"));
-        auto items = model.GetNamedArray(L"items");
-        if (items.Size() > 40) winrt::throw_hresult(E_INVALIDARG);
-        for (auto value : items) {
-            auto item = value.GetObject();
-            command(item);
-            auto context = item.GetNamedArray(L"context");
-            if (context.Size() > 4) winrt::throw_hresult(E_INVALIDARG);
-            for (auto child : context) command(child.GetObject());
-        }
-        if (ids.size() > 256 || model.Stringify().size() > 65536) winrt::throw_hresult(E_INVALIDARG);
-        return model;
-    }
-    static std::vector<uint32_t> Actions(Object const& model) {
-        std::vector<uint32_t> ids;
-        auto add = [&](Object const& item) {
-            if (item.GetNamedBoolean(L"enabled")) ids.push_back(Id(item, L"id"));
-        };
-        add(model.GetNamedObject(L"create"));
-        if (model.HasKey(L"more")) add(model.GetNamedObject(L"more"));
-        for (auto value : model.GetNamedArray(L"items")) {
-            auto item = value.GetObject();
-            add(item);
-            for (auto child : item.GetNamedArray(L"context")) add(child.GetObject());
-        }
-        return ids;
-    }
-    bool Resolve(Object const& model) {
-        if (!model.HasKey(L"session")) return false;
-        auto ids = Actions(model);
-        auto fingerprint = model.Stringify();
+    bool Resolve(Model const& model) {
+        auto const& view = model.View();
+        if (!view.has_session) return false;
+        auto ids = model.Actions();
+        auto const& fingerprint = model.fingerprint;
         bool changed{};
-        winrt::check_hresult(shell_core_tab_groups_menu_resolve(core, Id(model, L"session"), Id(model, L"revision"),
-                                                                ids.data(), ids.size(),
+        winrt::check_hresult(shell_core_tab_groups_menu_resolve(core, view.session, view.revision, ids.data(),
+                                                                ids.size(),
                                                                 reinterpret_cast<uint16_t const*>(fingerprint.c_str()),
                                                                 fingerprint.size(), &changed) == SHELL_STATUS_OK
                                  ? S_OK
@@ -114,18 +65,19 @@ struct NativeTabGroupsMenu {
         openingLifetime = std::make_shared<int>(0);
         dispatch((L"tab-groups-menu:open:" + std::to_wstring(session)).c_str(), 0, button);
     }
-    void Apply(Object const& model, bool visible, bool publish) {
+    void Apply(Model const& model, bool visible, bool publish) {
+        auto const& view = model.View();
         using namespace Microsoft::UI::Xaml;
         using namespace Microsoft::UI::Xaml::Controls;
-        enabled = visible && model.GetNamedBoolean(L"enabled", false);
-        if (!enabled || (opening && model.GetNamedNumber(L"closed", 0) == opening)) {
+        enabled = visible && view.enabled;
+        if (!enabled || (opening && view.has_closed && view.closed == opening)) {
             Close();
             return;
         }
-        if (!publish || !opening || !model.HasKey(L"session") || Id(model, L"session") != opening) return;
-        const auto session = opening, revision = Id(model, L"revision");
-        auto ids = Actions(model);
-        auto fingerprint = model.Stringify();
+        if (!publish || !opening || !view.has_session || view.session != opening) return;
+        const auto session = opening, revision = view.revision;
+        auto ids = model.Actions();
+        auto const& fingerprint = model.fingerprint;
         bool changed{};
         winrt::check_hresult(shell_core_tab_groups_menu_accept(core, session, revision, ids.data(), ids.size(),
                                                                reinterpret_cast<uint16_t const*>(fingerprint.c_str()),
@@ -167,10 +119,10 @@ struct NativeTabGroupsMenu {
             }
             content.Children().Append(block);
         };
-        text(model.GetNamedString(L"label"), true);
-        if (!model.GetNamedString(L"emptyTitle").empty()) {
-            text(model.GetNamedString(L"emptyTitle"), false);
-            text(model.GetNamedString(L"emptyDescription"), false);
+        text(model.Label(), true);
+        if (view.empty_title_len) {
+            text(model.EmptyTitle(), false);
+            text(model.EmptyDescription(), false);
         }
         auto input = [this, alive](UIElement const& element) {
             element.AddHandler(UIElement::PointerPressedEvent(),
@@ -183,44 +135,55 @@ struct NativeTabGroupsMenu {
                 if (!alive.expired()) keyboardActivation = true;
             });
         };
-        auto makeButton = [&](Object const& entry) {
+        auto makeButton = [&](ShellCommandMenuItem const& entry) {
             auto button =
                 Markup::XamlReader::Load(
                     LR"(<Button xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Style="{StaticResource SubtleButtonStyle}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"/>)")
                     .as<Controls::Button>();
             TextBlock label;
-            label.Text(entry.GetNamedString(L"label"));
+            label.Text(Model::Label(entry));
             label.TextWrapping(TextWrapping::Wrap);
             button.Content(label);
-            button.IsEnabled(entry.GetNamedBoolean(L"enabled"));
-            Automation::AutomationProperties::SetName(button, entry.GetNamedString(L"label"));
-            Automation::AutomationProperties::SetAutomationId(button,
-                                                              L"FennTabGroupsMenu-" + entry.GetNamedString(L"key"));
+            button.IsEnabled(entry.enabled);
+            Automation::AutomationProperties::SetName(button, Model::Label(entry));
+            Automation::AutomationProperties::SetAutomationId(button, L"FennTabGroupsMenu-" + Model::Key(entry));
             input(button);
-            button.Click([invoke, id = Id(entry, L"id")](auto const&, auto const&) { invoke(id); });
+            button.Click([invoke, id = entry.id](auto const&, auto const&) { invoke(id); });
             content.Children().Append(button);
             return button;
         };
-        auto create = makeButton(model.GetNamedObject(L"create"));
-        for (auto value : model.GetNamedArray(L"items")) {
-            auto entry = value.GetObject();
-            auto button = makeButton(entry);
-            MenuFlyout menu;
-            for (auto child : entry.GetNamedArray(L"context")) {
-                auto command = child.GetObject();
-                MenuFlyoutItem item;
-                item.Text(command.GetNamedString(L"label"));
-                item.IsEnabled(command.GetNamedBoolean(L"enabled"));
-                Automation::AutomationProperties::SetAutomationId(
-                    item, L"FennTabGroupsMenu-" + command.GetNamedString(L"key"));
-                input(item);
-                item.Click([invoke, id = Id(command, L"id")](auto const&, auto const&) { invoke(id); });
-                menu.Items().Append(item);
+        Controls::Button create{nullptr};
+        MenuFlyout menu{nullptr};
+        for (auto const& entry : model) {
+            switch (entry.role) {
+                case SHELL_COMMAND_MENU_ROLE_CREATE:
+                    create = makeButton(entry);
+                    break;
+                case SHELL_COMMAND_MENU_ROLE_GROUP: {
+                    auto button = makeButton(entry);
+                    menu = MenuFlyout();
+                    button.ContextFlyout(menu);
+                    contexts.push_back(menu);
+                    break;
+                }
+                case SHELL_COMMAND_MENU_ROLE_CONTEXT: {
+                    if (!menu) break;  // ShellCore orders context rows after their group.
+                    MenuFlyoutItem item;
+                    item.Text(Model::Label(entry));
+                    item.IsEnabled(entry.enabled);
+                    Automation::AutomationProperties::SetAutomationId(item, L"FennTabGroupsMenu-" + Model::Key(entry));
+                    input(item);
+                    item.Click([invoke, id = entry.id](auto const&, auto const&) { invoke(id); });
+                    menu.Items().Append(item);
+                    break;
+                }
+                case SHELL_COMMAND_MENU_ROLE_MORE:
+                    makeButton(entry);
+                    break;
+                default:
+                    break;
             }
-            button.ContextFlyout(menu);
-            contexts.push_back(menu);
         }
-        if (model.HasKey(L"more")) makeButton(model.GetNamedObject(L"more"));
         ScrollViewer scroll;
         scroll.MaxHeight(520);
         scroll.HorizontalScrollBarVisibility(ScrollBarVisibility::Disabled);
@@ -228,7 +191,7 @@ struct NativeTabGroupsMenu {
         scroll.Content(content);
         flyout.Content(scroll);
         flyout.Opened([create, alive, current](auto const&, auto const&) {
-            if (!alive.expired() && !current.expired()) create.Focus(FocusState::Programmatic);
+            if (!alive.expired() && !current.expired() && create) create.Focus(FocusState::Programmatic);
         });
         flyout.Closed([this, session, alive](auto const&, auto const&) {
             if (alive.expired() || opening != session) return;

@@ -1,4 +1,5 @@
 #pragma once
+#include "CommandMenuModel.h"
 #include "JsonValidation.h"
 #include "shell_core.h"
 
@@ -29,50 +30,14 @@ struct NativeBackForwardMenu {
         lifetime.reset();
         Close();
     }
-    static uint32_t Id(Object const& value, wchar_t const* key) {
-        auto n = NativeJson::RequireRevision(value, key);
-        if (!n || n > UINT32_MAX) winrt::throw_hresult(E_INVALIDARG);
-        return uint32_t(n);
+    using Model = NativeCommandMenuModel;
+    // ShellCore decodes and validates the whole description (src/command_menu.rs).
+    static Model Read(Object const& snapshot) {
+        return Model::Read(snapshot, L"backForwardMenu", SHELL_COMMAND_MENU_KIND_BACK_FORWARD);
     }
-    static Object Read(Object const& snapshot) {
-        auto model = snapshot.GetNamedObject(L"navigation", Object()).GetNamedObject(L"backForwardMenu", Object());
-        model.GetNamedBoolean(L"enabled", false);
-        if (model.HasKey(L"closed") && NativeJson::RequireRevision(model, L"closed") > UINT32_MAX)
-            winrt::throw_hresult(E_INVALIDARG);
-        if (!model.HasKey(L"session")) return model;
-        Id(model, L"session");
-        Id(model, L"revision");
-        NativeJson::RequireLength(model.GetNamedString(L"label"), 512);
-        auto entries = model.GetNamedArray(L"items");
-        if (entries.Size() > 15) winrt::throw_hresult(E_INVALIDARG);
-        std::set<uint32_t> ids;
-        std::set<winrt::hstring> keys;
-        size_t pixels = 0;
-        for (auto value : entries) {
-            auto item = value.GetObject();
-            if (item.GetNamedBoolean(L"separator", false)) continue;
-            if (!ids.insert(Id(item, L"id")).second) winrt::throw_hresult(E_INVALIDARG);
-            const auto key = item.GetNamedString(L"key");
-            if (key.empty() || key.size() > 64 || !keys.insert(key).second) winrt::throw_hresult(E_INVALIDARG);
-            for (wchar_t c : key)
-                if (!((c >= L'a' && c <= L'z') || (c >= L'0' && c <= L'9') || c == L'-'))
-                    winrt::throw_hresult(E_INVALIDARG);
-            const auto label = item.GetNamedString(L"label");
-            if (label.empty()) winrt::throw_hresult(E_INVALIDARG);
-            NativeJson::RequireLength(label, 2048);
-            NativeJson::RequireLength(item.GetNamedString(L"tooltip"), 512);
-            NativeJson::ValidateImage(item, pixels, NativeJson::kIconImageLimits);
-            item.GetNamedBoolean(L"enabled");
-            item.GetNamedBoolean(L"checked");
-            item.GetNamedBoolean(L"checkable");
-        }
-        if (model.Stringify().size() > 65536) winrt::throw_hresult(E_INVALIDARG);
-        return model;
-    }
-    static void SetImage(PageIcon& icon, Object const& entry) {
-        if (entry.HasKey(L"image") &&
-            entry.GetNamedValue(L"image").ValueType() == winrt::Windows::Data::Json::JsonValueType::Object) {
-            icon.image.Source(NativeJson::DecodeImage(entry.GetNamedObject(L"image")));
+    static void SetImage(PageIcon& icon, ShellCommandMenuItem const& entry) {
+        if (auto bitmap = Model::Image(entry)) {
+            icon.image.Source(bitmap);
             if (!icon.showingImage) {
                 icon.item.Icon(icon.image);
                 icon.showingImage = true;
@@ -83,23 +48,15 @@ struct NativeBackForwardMenu {
             icon.showingImage = false;
         }
     }
-    static std::vector<uint32_t> Actions(Object const& model) {
-        std::vector<uint32_t> ids;
-        for (auto value : model.GetNamedArray(L"items")) {
-            auto item = value.GetObject();
-            if (!item.GetNamedBoolean(L"separator", false) && item.GetNamedBoolean(L"enabled"))
-                ids.push_back(Id(item, L"id"));
-        }
-        return ids;
-    }
-    bool Resolve(Object const& model) {
-        if (!model.HasKey(L"session")) return false;
-        auto ids = Actions(model);
-        auto fingerprint = model.Stringify();
+    bool Resolve(Model const& model) {
+        auto const& view = model.View();
+        if (!view.has_session) return false;
+        auto ids = model.Actions();
+        auto const& fingerprint = model.fingerprint;
         bool changed{};
         winrt::check_hresult(
-            shell_core_back_forward_menu_resolve(core, Id(model, L"session"), Id(model, L"revision"), ids.data(),
-                                                 ids.size(), reinterpret_cast<uint16_t const*>(fingerprint.c_str()),
+            shell_core_back_forward_menu_resolve(core, view.session, view.revision, ids.data(), ids.size(),
+                                                 reinterpret_cast<uint16_t const*>(fingerprint.c_str()),
                                                  fingerprint.size(), &changed) == SHELL_STATUS_OK
                 ? S_OK
                 : E_INVALIDARG);
@@ -150,18 +107,19 @@ struct NativeBackForwardMenu {
         if (tooltipState) tooltipState(true);
         dispatch((L"back-forward-menu:open:" + std::to_wstring(session) + L":" + direction).c_str(), 0, button);
     }
-    void Apply(Object const& model, bool visible, bool publish) {
+    void Apply(Model const& model, bool visible, bool publish) {
+        auto const& view = model.View();
         using namespace Microsoft::UI::Xaml;
         using namespace Microsoft::UI::Xaml::Controls;
-        enabled = visible && model.GetNamedBoolean(L"enabled", false);
-        if (!enabled || (opening && model.GetNamedNumber(L"closed", 0) == opening)) {
+        enabled = visible && view.enabled;
+        if (!enabled || (opening && view.has_closed && view.closed == opening)) {
             Close();
             return;
         }
-        if (!publish || !opening || !model.HasKey(L"session") || Id(model, L"session") != opening) return;
-        const auto session = opening, revision = Id(model, L"revision");
-        auto ids = Actions(model);
-        auto fingerprint = model.Stringify();
+        if (!publish || !opening || !view.has_session || view.session != opening) return;
+        const auto session = opening, revision = view.revision;
+        auto ids = model.Actions();
+        auto const& fingerprint = model.fingerprint;
         bool changed{};
         winrt::check_hresult(shell_core_back_forward_menu_accept(core, session, revision, ids.data(), ids.size(),
                                                                  reinterpret_cast<uint16_t const*>(fingerprint.c_str()),
@@ -173,9 +131,9 @@ struct NativeBackForwardMenu {
         // A new description updates metadata in place. Structural history changes
         // revoke the opening in Firefox; never reuse controls across openings.
         if (flyout) {
-            for (auto value : model.GetNamedArray(L"items")) {
-                auto entry = value.GetObject();
-                auto found = icons.find(Id(entry, L"id"));
+            for (auto const& entry : model) {
+                if (entry.separator) continue;
+                auto found = icons.find(entry.id);
                 if (found != icons.end()) SetImage(found->second, entry);
             }
             return;
@@ -186,7 +144,7 @@ struct NativeBackForwardMenu {
         flyout.Placement(anchor.FlowDirection() == FlowDirection::RightToLeft
                              ? Primitives::FlyoutPlacementMode::BottomEdgeAlignedRight
                              : Primitives::FlyoutPlacementMode::BottomEdgeAlignedLeft);
-        Automation::AutomationProperties::SetName(flyout, model.GetNamedString(L"label"));
+        Automation::AutomationProperties::SetName(flyout, model.Label());
         flyout.Closed([this, session, alive = std::weak_ptr<int>(lifetime)](auto const&, auto const&) {
             if (alive.expired() || opening != session) return;
             auto send = std::move(afterClose);
@@ -204,14 +162,13 @@ struct NativeBackForwardMenu {
             flyout = nullptr;
             anchor = nullptr;
         });
-        for (auto value : model.GetNamedArray(L"items")) {
-            auto entry = value.GetObject();
-            if (entry.GetNamedBoolean(L"separator", false)) {
+        for (auto const& entry : model) {
+            if (entry.separator) {
                 flyout.Items().Append(MenuFlyoutSeparator());
                 continue;
             }
-            auto id = Id(entry, L"id");
-            auto key = entry.GetNamedString(L"key");
+            auto id = entry.id;
+            auto key = Model::Key(entry);
             auto modifiers = std::make_shared<uint32_t>(0);
             auto mouseArmed = std::make_shared<bool>(false);
             auto activate = [this, session, id, modifiers, alive = std::weak_ptr<int>(lifetime),
@@ -231,17 +188,17 @@ struct NativeBackForwardMenu {
                 flyout.Hide();
             };
             MenuFlyoutItemBase base{nullptr};
-            if (entry.GetNamedBoolean(L"checkable")) {
+            if (entry.checkable) {
                 ToggleMenuFlyoutItem item;
-                item.Text(entry.GetNamedString(L"label"));
-                item.IsChecked(entry.GetNamedBoolean(L"checked"));
-                item.IsEnabled(entry.GetNamedBoolean(L"enabled"));
+                item.Text(Model::Label(entry));
+                item.IsChecked(entry.checked);
+                item.IsEnabled(entry.enabled);
                 item.Click([activate](auto const&, auto const&) { activate(false); });
                 base = item;
             } else {
                 MenuFlyoutItem item;
-                item.Text(entry.GetNamedString(L"label"));
-                item.IsEnabled(entry.GetNamedBoolean(L"enabled"));
+                item.Text(Model::Label(entry));
+                item.IsEnabled(entry.enabled);
                 item.Click([activate](auto const&, auto const&) { activate(false); });
                 base = item;
             }
@@ -264,7 +221,7 @@ struct NativeBackForwardMenu {
             controls.insert_or_assign(id, base);
             // Reserve the stock icon column with a theme-aware default. Once
             // decoded, retain the ImageIcon and update its source in place.
-            if (!entry.GetNamedBoolean(L"checked")) {
+            if (!entry.checked) {
                 PageIcon icon;
                 icon.item = base.as<MenuFlyoutItem>();
                 icon.image.Width(16);
@@ -279,7 +236,7 @@ struct NativeBackForwardMenu {
                 SetImage(icon, entry);
                 icons.insert_or_assign(id, icon);
             }
-            Automation::AutomationProperties::SetHelpText(base, entry.GetNamedString(L"tooltip"));
+            Automation::AutomationProperties::SetHelpText(base, Model::Tooltip(entry));
             // Stock Click runs first. Delayed cross-popup exits can clear its
             // pressed state even with capture; recover only a captured left
             // press released inside this same item. ShellCore consumes once.
