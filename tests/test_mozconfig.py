@@ -37,6 +37,17 @@ class ReleaseMozconfigTests(unittest.TestCase):
         self.assertTrue(DEVELOPMENT_ONLY.issubset(options("mozconfig")))
         self.assertTrue(DEVELOPMENT_ONLY.isdisjoint(options("mozconfig.release")))
 
+    def test_macos_repeats_the_identity_and_service_options(self):
+        shared = {"ac_add_options --enable-application=browser",
+                  "ac_add_options --with-branding=browser/branding/fenn",
+                  "ac_add_options MOZ_APP_REMOTINGNAME=fenn", "ac_add_options --with-app-name=fenn",
+                  "ac_add_options --disable-updater", "ac_add_options --disable-crashreporter",
+                  "ac_add_options --enable-optimize"}
+        self.assertTrue(shared.issubset(options("mozconfig")))
+        self.assertTrue(shared.issubset(options("mozconfig.macos")))
+        self.assertTrue(DEVELOPMENT_ONLY.isdisjoint(options("mozconfig.macos")))
+        self.assertEqual(objdir(options("mozconfig.macos")), "@TOPSRCDIR@/../../build/firefox")
+
     def test_release_builds_into_its_own_objdir(self):
         self.assertEqual(objdir(options("mozconfig")), "@TOPSRCDIR@/../../build/firefox")
         self.assertEqual(objdir(options("mozconfig.release")), "@TOPSRCDIR@/../../build/firefox-release")
