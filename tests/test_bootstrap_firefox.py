@@ -37,6 +37,23 @@ class BootstrapTests(unittest.TestCase):
         self.output.__enter__()
         self.addCleanup(self.output.__exit__, None, None, None)
 
+    def test_sparse_checkout_includes_shell_core_vendored_crates(self):
+        manifest = self.project / "native/ShellCore/Cargo.toml"
+        manifest.parent.mkdir(parents=True)
+        manifest.write_text(
+            "[dependencies]\n"
+            'serde_json = { path = "../../upstream/firefox/third_party/rust/serde_json" }\n'
+            "[patch.crates-io]\n"
+            'itoa = { path = "../../upstream/firefox/third_party/rust/itoa" }\n'
+            'local = { path = "../elsewhere" }\n',
+            encoding="utf-8",
+        )
+        directories = bootstrap.sparse_directories([], self.project)
+        self.assertIn("third_party/rust/serde_json", directories)
+        self.assertIn("third_party/rust/itoa", directories)
+        self.assertNotIn("../elsewhere", directories)
+        self.assertEqual(bootstrap.vendored_crates(self.root / "missing"), set())
+
     def commit(self, repo):
         bootstrap.git(repo, "-c", "user.name=Bootstrap Test", "-c", "user.email=test@example.invalid",
                       "-c", "commit.gpgsign=false", "commit", "-m", "fixture")
