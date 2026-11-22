@@ -24,7 +24,7 @@
  layout or meaning of anything in [`ffi`] changes; the native host refuses to
  use a core whose version it was not compiled against.
  */
-#define SHELL_CORE_ABI_VERSION 105
+#define SHELL_CORE_ABI_VERSION 106
 
 #define MAX_EDIT_ID 9007199254740991
 
@@ -209,6 +209,13 @@
 #define SHELL_PIPE_FLIGHT_BYTES ((4 * 1024) * 1024)
 
 #define MAX_PREVIEW_FINGERPRINT (1024 * 1024)
+
+#define CAPACITY 4096
+
+/*
+ Bytes of label kept per event; longer labels are truncated.
+ */
+#define LABEL_BYTES 24
 
 /*
  Bound on simultaneously settling elements.
@@ -1830,6 +1837,32 @@ bool shell_pipe_binding(ShellPipeBinding *binding,
 bool shell_reconnect_parse(const uint16_t *input,
                            uintptr_t length,
                            ShellReconnectDescriptor *output);
+
+/*
+ Records one event from any thread. `label` is ASCII, at most
+ [`LABEL_BYTES`] of it is kept, and anything outside `[A-Za-z0-9-_.:/]`
+ becomes `?`. A null label records an empty one.
+ */
+void shell_recorder_note(const uint8_t *label,
+                         uintptr_t length,
+                         uint32_t thread,
+                         uint64_t a,
+                         uint64_t b);
+
+/*
+ Total events recorded in this process, including overwritten ones.
+ */
+uint64_t shell_recorder_recorded(void);
+
+/*
+ Writes the retained events as JSON lines to `path` (UTF-16, not
+ terminated), replacing any file there. `reason` is an ASCII label for the
+ header line. Allocates, so a crash handler calls it only after its dump.
+ */
+ShellStatus shell_recorder_write(const uint16_t *path,
+                                 uintptr_t path_length,
+                                 const uint8_t *reason,
+                                 uintptr_t reason_length);
 
 bool shell_recovery_history_merge(ShellRecoveryHistory a,
                                   ShellRecoveryHistory b,

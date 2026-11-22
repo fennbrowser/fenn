@@ -43,6 +43,9 @@ struct NativeProductMenu {
     std::function<void(wchar_t const*, uint32_t, Button const&)> dispatch;
     // Items the native toolbar handles itself instead of reporting to Firefox.
     std::function<void()> customize;
+    // Bug capture runs natively first, so it still works while Firefox is hung.
+    // Set once by the pane, which resolves the menu's window from its button.
+    static inline std::function<void(Button const&)> captureBug;
     std::function<bool()> closeEditor;
     std::shared_ptr<int> lifetime = std::make_shared<int>(0);
     struct Approval {
@@ -408,6 +411,17 @@ struct NativeProductMenu {
                 if (alive.expired() || !enabled) return;
                 if (id == L"customize-toolbar") {
                     if (customize) customize();
+                    return;
+                }
+                if (id == L"help-bug-capture") {
+                    if (!captureBug) return;
+                    // Capture after the flyout has gone, so the screenshot shows the page.
+                    auto capture = [owner = button] { captureBug(owner); };
+                    if (flyout && flyout.IsOpen()) {
+                        afterClose = std::move(capture);
+                        flyout.Hide();
+                    } else
+                        capture();
                     return;
                 }
                 if (id == L"check-updates") {
