@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <tlhelp32.h>
 #include "shell_core.h"
+#include "Diagnostics.h"
 #pragma comment(lib, "advapi32.lib")
 #pragma comment(lib, "bcrypt.lib")
 
@@ -18,6 +19,7 @@
 // The worker never calls a link end or a browser/XAML callback. Wakes contain no pointers.
 namespace EnginePipe {
 inline void Trace(const char* event, uint32_t serial = 0, uint32_t detail = 0) {
+    FennDiagnostics::Note(event, serial, detail);
     if (!GetEnvironmentVariableW(L"FENN_PANE_DIAGNOSTICS", nullptr, 0)) return;
     fprintf(stderr, "FennProcess pid=%lu event=%s serial=%u detail=%u\n", GetCurrentProcessId(), event, serial, detail);
 }

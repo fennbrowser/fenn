@@ -53,6 +53,7 @@ pub mod preview_publication;
 pub mod publication;
 pub mod queue;
 pub mod reconnect;
+pub mod recorder;
 pub mod recovery;
 pub mod recovery_identity;
 pub mod recovery_windows;
@@ -75,4 +76,4 @@ pub mod ffi;
 /// Version of the C boundary in `bridge/v2/shell_core.h`. Bumped whenever the
 /// layout or meaning of anything in [`ffi`] changes; the native host refuses to
 /// use a core whose version it was not compiled against.
-pub const SHELL_CORE_ABI_VERSION: u32 = 105;
+pub const SHELL_CORE_ABI_VERSION: u32 = 106;

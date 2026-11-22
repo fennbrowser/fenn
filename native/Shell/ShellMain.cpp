@@ -23,6 +23,7 @@
 #include "../EngineLink/IconPixels.h"
 #include "../EngineLink/WindowPlacement.h"
 #include "../EngineLink/Milestone.h"
+#include "CrashCapture.h"
 #include "../WinUIPane/ShellCore.h"
 #include "../WinUIPane/StartupPlacement.h"
 #include "../WinUIPane/StartupLabels.h"
@@ -79,6 +80,7 @@ inline std::map<HWND, ShellRecoveryReadiness> readiness;
 inline std::map<HWND, uint8_t> deferredAddressFocus;
 inline bool watchingRender{};
 inline void PlacementChanged(HWND window, int activation = -1) noexcept {
+    FennDiagnostics::Note("placement", reinterpret_cast<uintptr_t>(window), uint64_t(int64_t(activation)));
     EnginePlacement::State state{};
     if (EnginePlacement::Read(window, state)) {
         // During WM_ACTIVATE, GetForegroundWindow can still name the old owner.
@@ -233,6 +235,7 @@ inline HWND Startup() {
     return startup;
 }
 inline void Apply(const ShellFrameView& view) {
+    FennDiagnostics::Note("frame", uint64_t(view.channel) << 16 | view.kind, view.window);
     if (!applyingRecovered && EngineRecoveryFrame(view)) return;
     if (view.channel == SHELL_FRAME_LIFETIME && view.kind == SHELL_FRAME_LIFETIME_PROFILE && !view.window) {
         const auto value = PaneLink::Text(view.payload, view.length);
@@ -750,6 +753,10 @@ LRESULT CALLBACK Dispatch(HWND window, UINT message, WPARAM w, LPARAM l) {
                 Product::RefreshEngineTerminal();
                 return 0;
             }
+            if (message == CrashCapture::Heartbeat) {
+                CrashCapture::Beat();
+                return 0;
+            }
             if (message == Product::PrepareRequests) {
                 ShellPresentation::PrepareAndNotify(reinterpret_cast<HWND>(l));
                 return 0;
@@ -859,6 +866,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
             links[0] = EnginePipe::Link(generation, !product);
             links[1] = EnginePipe::Link(generation, !product);
             if (product) {
+                CrashCapture::Start(dispatcher);
                 ShellPresentation::SetRestartProcess(parent);
                 PaneLink::SetProcessShellTransport(links[0], Product::PipeSend);
                 NativeWindowHost::PlacementChanged = Product::PlacementChanged;
@@ -877,6 +885,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
             connection->Start(pipe, parent, expectedEngine, generation, dispatcher, false, protocol);
             if (!product) SetTimer(dispatcher, 1, 10000, nullptr);
         });
+        CrashCapture::Stop();
         ShellPresentation::SetRestartProcess(nullptr);
         if (product) Product::StopEngineRecovery();
         if (connection) connection->Stop();
