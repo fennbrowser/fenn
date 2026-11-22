@@ -43,8 +43,9 @@ TRACKED += ["netwerk/protocol/http/nsHttpChannel.cpp"]
 TRACKED += ["dom/chrome-webidl/ChromeUtils.webidl", "dom/base/ChromeUtils.h", "js/xpconnect/loader/moz.build"]
 ADDED = ["js/xpconnect/loader/FennScriptCompiler.cpp"] + ADDED
 TRACKED += ["netwerk/protocol/http/HttpChannelParams.ipdlh", "netwerk/protocol/http/HttpChannelParent.cpp", "netwerk/protocol/http/HttpChannelChild.cpp"]
-# Toolbar-less windows reach the process shell as plain windows.
-TRACKED += ["widget/InitData.h", "xpfe/appshell/nsAppShellService.cpp"]
+# Toolbar-less and non-browser windows reach the process shell as plain windows.
+TRACKED += ["widget/InitData.h", "xpfe/appshell/nsAppShellService.cpp",
+            "toolkit/components/windowwatcher/nsWindowWatcher.cpp"]
 
 CONTEXT_LINES = 1
 

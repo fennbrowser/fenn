@@ -274,7 +274,8 @@ inline void Apply(const ShellFrameView& view) {
         }
         HWND window{};
         const bool reused = recoveredTarget != nullptr;
-        // Windows Firefox marks plain (popups without a toolbar) never receive its pane, so they
+        // Windows Firefox marks plain (popups without a toolbar, the Browser Console, Library and
+        // other non-browser windows) never receive its pane, so they
         // get a plain Window: no startup chrome to stay behind under the page, taking input and
         // extending into the title bar.
         const bool plain = data.flags & 1;
