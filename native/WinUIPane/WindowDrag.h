@@ -150,6 +150,8 @@ struct NativeWindowDrag {
                 (GetAsyncKeyState(VK_LBUTTON) & 0x8000)) {
                 self->pendingCaption = true;
                 self->pendingStart = ScreenPoint(l);
+                // The host's procedure, below this one, does not see the held press.
+                NativeWindowHost::ReportChromePress(hwnd, self->pendingStart);
                 // DefWindowProc activates an inactive window while handling this
                 // press; we are skipping it, so activate here.
                 if (GetForegroundWindow() != hwnd) SetForegroundWindow(hwnd);
