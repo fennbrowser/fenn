@@ -274,10 +274,14 @@ inline void Apply(const ShellFrameView& view) {
         }
         HWND window{};
         const bool reused = recoveredTarget != nullptr;
+        // Windows Firefox marks plain (popups without a toolbar) never receive its pane, so they
+        // get a plain Window: no startup chrome to stay behind under the page, taking input and
+        // extending into the title bar.
+        const bool plain = data.flags & 1;
         if (reused) {
             window = recoveredTarget;
             recoveredTarget = nullptr;
-        } else if (startup && IsWindow(startup) && !NativeWindowHost::Get(startup)->endpoint) {
+        } else if (!plain && startup && IsWindow(startup) && !NativeWindowHost::Get(startup)->endpoint) {
             window = startup;
             startup = nullptr;
         } else {
@@ -286,7 +290,7 @@ inline void Apply(const ShellFrameView& view) {
             // Later normal/private windows need the same complete initial chrome as
             // the first window. Prepare while hidden; Firefox still owns show,
             // placement and activation. Recovery retains its separate presenter.
-            if (!(data.flags & 2)) {
+            if (!(data.flags & 2) && !plain) {
                 const auto prepared = ShellPresentation::PrepareInteractiveStartup(
                     window, profile.c_str(), presentation.empty() ? nullptr : presentation.c_str());
                 check_hresult(prepared);
