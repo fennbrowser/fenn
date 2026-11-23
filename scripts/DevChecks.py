@@ -118,7 +118,7 @@ def doctor(checks, tools, baseline):
         checks.record(name, "PASS" if path.is_file() else "BLOCKED", str(path) if path.is_file() else remedy)
     vswhere = Path("C:/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe")
     if vswhere.is_file():
-        result = subprocess.run([str(vswhere), "-latest", "-requires",
+        result = subprocess.run([str(vswhere), "-latest", "-products", "*", "-requires",
                                  "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
                                  "-property", "installationPath"], capture_output=True, text=True)
         installation = result.stdout.strip()
