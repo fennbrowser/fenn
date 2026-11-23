@@ -154,6 +154,9 @@ def fast(checks, tools, python_workers=DEFAULT_PYTHON_WORKERS, python_profile=No
                or (None if js_tests else "No JavaScript test files found."))
     checks.run("Formatting", [python, "scripts/Check-Formatting.py"],
                missing=None if tools["git"] else "Git is required.")
+    # The committed and staged patch, not only the exported file: see Check-PatchBase.py.
+    checks.run("Patch applies to pinned base", [python, "scripts/Check-PatchBase.py", "--head", "--staged"],
+               missing=problem or (None if tools["git"] else "Git is required."))
     if problem or tools["node"] is None:
         checks.run("Patch JavaScript runtime lint", [], missing=problem or "Node is missing; run the doctor.")
     elif (checks.root / "upstream/firefox/node_modules/eslint/bin/eslint.js").is_file():
