@@ -24,7 +24,7 @@
  layout or meaning of anything in [`ffi`] changes; the native host refuses to
  use a core whose version it was not compiled against.
  */
-#define SHELL_CORE_ABI_VERSION 106
+#define SHELL_CORE_ABI_VERSION 107
 
 #define MAX_EDIT_ID 9007199254740991
 
@@ -49,6 +49,41 @@
 #define MAX_IMAGE_DIMENSION 32
 
 #define MAX_IMAGE_PIXELS 8192
+
+/*
+ Shown tab count differs.
+ */
+#define SHELL_DIVERGENCE_TAB_COUNT 1
+
+/*
+ Same count, different tabs or order.
+ */
+#define SHELL_DIVERGENCE_TAB_ORDER 2
+
+/*
+ A different active tab is shown.
+ */
+#define SHELL_DIVERGENCE_SELECTED 4
+
+/*
+ Group header count differs.
+ */
+#define SHELL_DIVERGENCE_GROUP_COUNT 8
+
+/*
+ Same group count, different headers, membership or order.
+ */
+#define SHELL_DIVERGENCE_LAYOUT 16
+
+/*
+ The host has not applied Firefox's latest tab publication.
+ */
+#define SHELL_DIVERGENCE_TAB_REVISION 32
+
+/*
+ The host has not applied Firefox's latest strip publication.
+ */
+#define SHELL_DIVERGENCE_STRIP_REVISION 64
 
 #define MAX_TRANSFERS 256
 
@@ -639,6 +674,40 @@ enum ShellCommandMenuRole
 typedef enum ShellCommandMenuRole ShellCommandMenuRole;
 #else
 typedef uint32_t ShellCommandMenuRole;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+enum ShellDivergenceOutcome
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : uint32_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+  /*
+   What is shown matches Firefox's publication.
+   */
+  SHELL_DIVERGENCE_OUTCOME_MATCH = 0,
+  /*
+   The host is mid-gesture or mid-transition; nothing was compared.
+   */
+  SHELL_DIVERGENCE_OUTCOME_BUSY = 1,
+  /*
+   A first sighting. Reported only if the next check sees it again.
+   */
+  SHELL_DIVERGENCE_OUTCOME_SUSPECT = 2,
+  /*
+   Confirmed: report this mismatch.
+   */
+  SHELL_DIVERGENCE_OUTCOME_REPORT = 3,
+  /*
+   Confirmed, but this kind of mismatch was already reported.
+   */
+  SHELL_DIVERGENCE_OUTCOME_REPORTED = 4,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum ShellDivergenceOutcome ShellDivergenceOutcome;
+#else
+typedef uint32_t ShellDivergenceOutcome;
 #endif // __STDC_VERSION__ >= 202311L
 #endif // __cplusplus
 
@@ -1655,6 +1724,46 @@ typedef struct {
   int32_t right;
   int32_t bottom;
 } ShellPageGeometry;
+
+/*
+ What a strip shows, or what Firefox published for it.
+ */
+typedef struct {
+  /*
+   Tab publication (snapshot or delta) revision.
+   */
+  uint32_t tab_revision;
+  /*
+   Strip publication revision.
+   */
+  uint32_t strip_revision;
+  uint32_t tabs;
+  uint32_t tab_hash;
+  /*
+   Active tab, 0 for none.
+   */
+  uint32_t selected;
+  /*
+   Group headers in the layout.
+   */
+  uint32_t groups;
+  uint32_t layout_hash;
+  /*
+   False when there is no group layout to compare: Firefox published none,
+   or the host does not show groups inline.
+   */
+  bool has_layout;
+  uint8_t reserved[3];
+} ShellStripDigest;
+
+typedef struct {
+  uint32_t checks;
+  uint32_t matches;
+  uint32_t busy;
+  uint32_t suspects;
+  uint32_t reports;
+  uint32_t repeats;
+} ShellDivergenceCounts;
 
 /*
  The window-request payload, byte for byte: 32 bytes, no padding.
@@ -4559,6 +4668,48 @@ ShellStatus shell_core_page_geometry_read(ShellCore *core,
  input is readable; core is live and exclusively accessed.
  */
 ShellStatus shell_core_page_geometry_reply(ShellCore *core, const ShellPageGeometry *input);
+
+/*
+ Build the digest of a shown or published strip: opaque tab IDs in order,
+ the active tab, and (when `has_layout`) the group layout. Needs no core.
+
+ # Safety
+ `tabs` has `tab_count` readable entries (or is null when zero), `slots` has
+ `slot_count` (likewise), and `out` is writable.
+ */
+ShellStatus shell_core_strip_digest(uint32_t tab_revision,
+                                    uint32_t strip_revision,
+                                    const uint32_t *tabs,
+                                    uintptr_t tab_count,
+                                    uint32_t selected,
+                                    const ShellStripSlot *slots,
+                                    uintptr_t slot_count,
+                                    bool has_layout,
+                                    ShellStripDigest *out);
+
+/*
+ Compare Firefox's expected digest with the shown one. `outcome` receives a
+ [`crate::divergence::ShellDivergenceOutcome`] and `mask` the
+ `SHELL_DIVERGENCE_*` bits that differ.
+
+ # Safety
+ See [`guard`]. `expected` and `shown` are readable; `outcome` and `mask`
+ are writable.
+ */
+ShellStatus shell_core_divergence_check(ShellCore *core,
+                                        const ShellStripDigest *expected,
+                                        const ShellStripDigest *shown,
+                                        bool busy,
+                                        uint32_t *outcome,
+                                        uint32_t *mask);
+
+/*
+ This core's divergence check counters.
+
+ # Safety
+ See [`guard`]. `out` must be writable.
+ */
+ShellStatus shell_core_divergence_counts(ShellCore *core, ShellDivergenceCounts *out);
 
 #ifdef __cplusplus
 }  // extern "C"

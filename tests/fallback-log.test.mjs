@@ -144,6 +144,7 @@ test("every reason recorded in the sources has a catalog entry", () => {
   check(["tab-strip"], [...literals(pane.slice(pane.indexOf("stripVisibility() {"), pane.indexOf("publishPresentation(")), /reason = "([a-z-]+)"/g), "replacement-disabled"], "tab-strip");
   check(["startup"], literals(read("WinUIAutomaticStartup.sys.mjs"), /return "([a-z-]+)";/g).filter(r => !["about:home", "about:newtab"].includes(r)), "startup");
   check(["native-shell"], [...literals(pane, /logFallback\("native-shell", "([a-z-]+)"/g), ...literals(read("WinUIProcessStartup.sys.mjs"), /fallback\("([a-z-]+)"/g)], "native-shell");
+  check(["divergence"], literals(read("WinUIDivergence.sys.mjs"), /"(tab-strip-[a-z-]+)"/g), "divergence");
   for (const [file, surface] of [["WinUIAllTabs.sys.mjs", "all-tabs"], ["WinUIGroupHeader.sys.mjs", "group-header"], ["WinUIPageContextMenu.sys.mjs", "page-context-menu"], ["WinUISelectedTranslationsPanel.sys.mjs", "selected-translations"], ["WinUIBookmarkPanel.sys.mjs", "bookmark-panel"]]) {
     const reasons = literals(read(file), new RegExp(`"${surface}",\\s*"([a-z-]+)"`, "g"));
     assert(reasons.length, `${file} records a ${surface} reason`);
