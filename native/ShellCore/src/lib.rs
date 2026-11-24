@@ -30,6 +30,7 @@ pub mod all_tabs;
 pub mod chrome_layout;
 pub mod color;
 pub mod command_menu;
+pub mod divergence;
 pub mod foreign_drag;
 pub mod frame;
 pub mod group_drag;
@@ -76,4 +77,4 @@ pub mod ffi;
 /// Version of the C boundary in `bridge/v2/shell_core.h`. Bumped whenever the
 /// layout or meaning of anything in [`ffi`] changes; the native host refuses to
 /// use a core whose version it was not compiled against.
-pub const SHELL_CORE_ABI_VERSION: u32 = 106;
+pub const SHELL_CORE_ABI_VERSION: u32 = 107;
