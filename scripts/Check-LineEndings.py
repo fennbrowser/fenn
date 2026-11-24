@@ -34,6 +34,13 @@ ROOT = Path(__file__).resolve().parent.parent
 BINARY = {".png", ".ico", ".dll", ".exe", ".lib", ".pdb", ".pfx", ".p12", ".zip"}
 
 
+def binary(data):
+    """Git's own test: a NUL byte in the first 8000 bytes. The suffix list alone
+    let new binary types through (.icns and .car icons, 2026-11-24): `* text=auto
+    eol=lf` declares every new file LF, and random bytes read as mixed endings."""
+    return b"\0" in data[:8000]
+
+
 def style(data):
     crlf = data.count(b"\r\n")
     lf = data.count(b"\n") - crlf
@@ -113,8 +120,11 @@ def main():
         before = committed(name, base)
         if before is None and name not in declared:
             continue  # newly added: it sets its own convention
+        data = path.read_bytes()
+        if binary(data) or (before is not None and binary(before)):
+            continue
         want = declared.get(name) or style(before)
-        have = style(path.read_bytes())
+        have = style(data)
         if want in ("none", "mixed") or have == want:
             continue
         drifted.append((name, want, have))
@@ -123,7 +133,10 @@ def main():
         path = ROOT / "upstream" / "firefox" / name
         if not path.is_file() or path.suffix.lower() in BINARY:
             continue
-        have = style(path.read_bytes())
+        data = path.read_bytes()
+        if binary(data):
+            continue
+        have = style(data)
         if have in ("lf", "none"):
             continue
         drifted.append((f"upstream/firefox/{name}", "lf", have))

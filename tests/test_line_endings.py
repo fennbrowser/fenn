@@ -55,6 +55,18 @@ class LineEndingTests(unittest.TestCase):
         self.commit()
         self.assertEqual(self.check("--base", self.base), 0)
 
+    def test_new_binary_file_of_unlisted_type_is_not_text(self):
+        # The repository declares every new file LF; an icon's bytes are not
+        # lines, and --fix must never rewrite them.
+        (self.root / ".gitattributes").write_bytes(b"* text=auto eol=lf\n")
+        icon = self.root / "icon.icns"
+        data = b"icns\0\0\x01\r\n\x02\n\x03\r\n"
+        icon.write_bytes(data)
+        self.commit()
+        self.assertEqual(self.check("--base", self.base), 0)
+        self.assertEqual(self.check("--base", self.base, "--fix"), 0)
+        self.assertEqual(icon.read_bytes(), data)
+
     def test_unknown_base_fails_without_modifying_files(self):
         before = self.file.read_bytes()
         self.assertEqual(self.check("--base", "missing-revision"), 1)
