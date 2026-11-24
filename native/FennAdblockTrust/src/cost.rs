@@ -1,6 +1,16 @@
 //! Windows connection-cost check used before background filter updates.
+//!
+//! The browser only runs it on Windows. The production publisher builds this
+//! binary on Linux for its verify mode, so elsewhere the check compiles to a
+//! refusal instead of linking Windows' COM library.
 use serde_json::{json, Value};
+#[cfg(windows)]
 use std::{ffi::c_void, ptr};
+#[cfg(not(windows))]
+pub fn network_cost() -> Value {
+    json!({"allowed":false,"error":"unsupported platform"})
+}
+#[cfg(windows)]
 #[repr(C)]
 struct Guid {
     a: u32,
@@ -8,6 +18,7 @@ struct Guid {
     c: u16,
     d: [u8; 8],
 }
+#[cfg(windows)]
 #[link(name = "ole32")]
 unsafe extern "system" {
     fn CoInitializeEx(reserved: *mut c_void, flags: u32) -> i32;
@@ -20,6 +31,7 @@ unsafe extern "system" {
         result: *mut *mut c_void,
     ) -> i32;
 }
+#[cfg(windows)]
 #[repr(C)]
 struct CostVtable {
     query: usize,
@@ -27,6 +39,7 @@ struct CostVtable {
     release: unsafe extern "system" fn(*mut c_void) -> u32,
     cost: unsafe extern "system" fn(*mut c_void, *mut u32, *const c_void) -> i32,
 }
+#[cfg(windows)]
 pub fn network_cost() -> Value {
     // SDK netlistmgr.h: INetworkCostManager/GetCost, preferred machine route.
     unsafe {
@@ -64,6 +77,7 @@ pub fn network_cost() -> Value {
 /// lists expire on networks Windows cannot classify. Fixed and variable
 /// (metered) plans, roaming, congestion and approaching or exceeding a data
 /// limit defer. A failed query still defers.
+#[cfg_attr(not(windows), allow(dead_code))]
 fn allowed(flags: u32) -> bool {
     flags == 0 || flags == 1
 }
