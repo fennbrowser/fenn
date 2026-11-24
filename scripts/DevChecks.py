@@ -136,6 +136,7 @@ def fast(checks, tools, python_workers=DEFAULT_PYTHON_WORKERS, python_profile=No
     problem = source_problem(checks.root)
     checks.run("Line endings", [python, "scripts/Check-LineEndings.py"],
                missing=None if tools["git"] else "Git is required.")
+    checks.run("Decision records", [python, "scripts/Check-DecisionRecords.py"])
     checks.run("Fixture health (static)", [python, "scripts/Check-FixtureHealth.py"], missing=problem)
     checks.run("Native UI dependency ledger", [python, "scripts/Check-NativeUIDependencies.py"],
                missing=problem)
