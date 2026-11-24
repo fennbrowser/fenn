@@ -1219,7 +1219,8 @@ struct NativeAddress {
             const std::wstring_view verb(command);
             if (releaseMenuFocus &&
                 (verb.starts_with(L"bookmarks-toolbar:open:") || verb.starts_with(L"bookmarks-toolbar:middle:") ||
-                 verb.starts_with(L"bookmarks-toolbar:context:")))
+                 verb.starts_with(L"bookmarks-toolbar:context:") || verb.starts_with(L"bookmarks-toolbar:key-") ||
+                 verb.starts_with(L"bookmarks-toolbar:menu-context:")))
                 releaseMenuFocus();
             navigate(action.Stringify());
         };
