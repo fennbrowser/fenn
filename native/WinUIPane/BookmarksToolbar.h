@@ -1,4 +1,5 @@
 #pragma once
+#include "BookmarksMenu.h"
 
 struct NativeBookmarksToolbar {
     using Canvas = Microsoft::UI::Xaml::Controls::Canvas;
@@ -38,12 +39,23 @@ struct NativeBookmarksToolbar {
     std::optional<Gesture> gesture;
     std::function<void(wchar_t const*, uint32_t, FrameworkElement const&, Rect, winrt::hstring const&)> activate;
     std::map<winrt::hstring, Artwork> artwork;
+    std::vector<Button> buttons;
+    NativeBookmarksMenu menu;
+    std::wstring search;
+    ULONGLONG lastCharacter{};
+    bool rightToLeft{};
+    double lastFocusRequest{};
+    winrt::hstring keyboardAnchor;
+    Microsoft::UI::Xaml::Controls::Border marker{nullptr};
     winrt::hstring activeDrag;
     winrt::hstring publication;
     std::shared_ptr<int> lifetime = std::make_shared<int>(0);
 
     NativeBookmarksToolbar() {
         using namespace Microsoft::UI::Xaml;
+        menu.dispatch = [this](auto command, auto modifiers, auto const& source, auto bounds) {
+            if (activate) activate(command, modifiers, source, bounds, {});
+        };
         Automation::AutomationProperties::SetAutomationId(root, L"FennBookmarksToolbar");
         root.Visibility(Visibility::Collapsed);
         root.VerticalAlignment(VerticalAlignment::Top);
@@ -51,6 +63,7 @@ struct NativeBookmarksToolbar {
         root.FlowDirection(FlowDirection::LeftToRight);
         root.Background(Media::SolidColorBrush(winrt::Windows::UI::Colors::Transparent()));
         root.AllowDrop(true);
+        root.TabFocusNavigation(Microsoft::UI::Xaml::Input::KeyboardNavigationMode::Once);
         auto alive = std::weak_ptr<int>(lifetime);
         using Microsoft::UI::Xaml::Input::PointerEventHandler;
         root.AddHandler(
@@ -128,10 +141,48 @@ struct NativeBookmarksToolbar {
             }
         });
         root.PreviewKeyDown([this, alive](auto const&, auto const& args) {
+            if (alive.expired()) return;
+            using Key = Windows::System::VirtualKey;
+            if ((args.Key() == Key::Left || args.Key() == Key::Right) && !Modifiers()) {
+                auto index = FocusedIndex();
+                if (index < buttons.size()) {
+                    search.clear();
+                    if ((args.Key() == Key::Right) != rightToLeft) {
+                        if (index + 1 < buttons.size()) ++index;
+                    } else if (index)
+                        --index;
+                    buttons[index].Focus(FocusState::Keyboard);
+                    args.Handled(true);
+                }
+            }
             if (!alive.expired() && gesture && gesture->dragging && args.Key() == Windows::System::VirtualKey::Escape) {
                 EndGesture();
                 args.Handled(true);
             }
+        });
+        root.CharacterReceived([this, alive](auto const&, auto const& args) {
+            if (alive.expired() || (Modifiers() & 11u)) return;
+            const wchar_t ch = args.Character();
+            auto index = FocusedIndex();
+            if (ch <= L' ' || index == buttons.size()) return;
+            const auto now = GetTickCount64();
+            if (now - lastCharacter > 1000) search.clear();
+            lastCharacter = now;
+            if (search.size() != 1 || CompareStringOrdinal(search.data(), 1, &ch, 1, TRUE) != CSTR_EQUAL) {
+                if (search.size() >= 1024) return;
+                search.push_back(ch);
+            }
+            for (size_t step = 1; step <= buttons.size(); ++step) {
+                auto button = buttons[(index + step) % buttons.size()];
+                auto name = Automation::AutomationProperties::GetName(button);
+                if (name.size() >= search.size() &&
+                    CompareStringOrdinal(name.c_str(), int(search.size()), search.data(), int(search.size()), TRUE) ==
+                        CSTR_EQUAL) {
+                    button.Focus(FocusState::Keyboard);
+                    break;
+                }
+            }
+            args.Handled(true);
         });
         root.DragOver([this, alive](auto const&, auto const& args) {
             if (alive.expired() || !systemSource || !args.DataView().Contains(kDragFormat)) return;
@@ -165,6 +216,29 @@ struct NativeBookmarksToolbar {
     bool Available() const {
         return activate && root.Visibility() == Microsoft::UI::Xaml::Visibility::Visible && root.XamlRoot() &&
                !windowId.empty();
+    }
+
+    size_t FocusedIndex() const {
+        if (!root.XamlRoot()) return buttons.size();
+        auto focused = Microsoft::UI::Xaml::Input::FocusManager::GetFocusedElement(root.XamlRoot());
+        for (size_t i = 0; i < buttons.size(); ++i)
+            if (buttons[i] == focused) return i;
+        return buttons.size();
+    }
+
+    void RestorePopupFocus(JObject const& state) {
+        const auto request = state.GetNamedNumber(L"focusRequest", 0);
+        if (!request || request <= lastFocusRequest) return;
+        lastFocusRequest = request;
+        auto id = std::exchange(keyboardAnchor, {});
+        if (id.empty() || id != state.GetNamedString(L"focusItem", L"") || GetForegroundWindow() != window) return;
+        for (auto button : buttons) {
+            if (winrt::unbox_value<winrt::hstring>(button.Tag()) == id) {
+                Microsoft::UI::Input::InputFocusController::GetForIsland(root.XamlRoot().ContentIsland()).TrySetFocus();
+                button.Focus(Microsoft::UI::Xaml::FocusState::Keyboard);
+                return;
+            }
+        }
     }
 
     Point LocalPoint(POINT cursor) const {
@@ -327,6 +401,22 @@ struct NativeBookmarksToolbar {
         if (rows.Size() > 128 || !std::isfinite(top) || !std::isfinite(height) ||
             (rows.Size() && (top < 39 || top > 41 || height < 20 || height > 48)))
             winrt::throw_hresult(E_INVALIDARG);
+        if (!marker) {
+            marker =
+                Markup::XamlReader::Load(
+                    LR"(<Border xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" BorderBrush="{ThemeResource AccentFillColorDefaultBrush}" BorderThickness="2" IsHitTestVisible="False" AutomationProperties.AutomationId="FennBookmarkDropIndicator"/>)")
+                    .as<Border>();
+        }
+        auto preview = state.GetNamedObject(L"preview", JObject());
+        auto markerLeft = preview.GetNamedNumber(L"left", 0), span = preview.GetNamedNumber(L"width", 0);
+        if (!std::isfinite(markerLeft) || !std::isfinite(span) || markerLeft < 0 || span < 0 ||
+            markerLeft + span > 32768)
+            winrt::throw_hresult(E_INVALIDARG);
+        marker.Visibility(span > 0 ? Visibility::Visible : Visibility::Collapsed);
+        marker.Width(span);
+        marker.Height((std::max)(0.0, height - 4));
+        Canvas::SetLeft(marker, markerLeft);
+        Canvas::SetTop(marker, 2);
 
         auto label = state.GetNamedString(L"label", L"");
         windowId = state.GetNamedString(L"windowId", L"");
@@ -334,10 +424,17 @@ struct NativeBookmarksToolbar {
                    (rtl ? L":rtl:" : L":ltr:") + label;
         if (publication == key) {
             ApplyArtwork(images);
+            RestorePopupFocus(state);
+            menu.Apply(state.GetNamedObject(L"menu", JObject()), buttons, root);
             return;
         }
 
         std::vector<UIElement> children;
+        auto oldFocus = FocusedIndex();
+        bool restoreFocus = oldFocus < buttons.size();
+        auto focusedId =
+            restoreFocus ? Automation::AutomationProperties::GetAutomationId(buttons[oldFocus]) : winrt::hstring{};
+        std::vector<Button> nextButtons;
         std::map<winrt::hstring, Artwork> nextArtwork;
         for (auto const& value : rows) {
             auto row = value.GetObject();
@@ -364,6 +461,15 @@ struct NativeBookmarksToolbar {
                 area.Height(height);
                 area.Children().Append(line);
                 Canvas::SetLeft(area, left);
+                area.ContextRequested([this, alive = std::weak_ptr<int>(lifetime), id](auto const& sender,
+                                                                                       auto const& args) {
+                    if (alive.expired() || !activate) return;
+                    auto element = sender.template as<FrameworkElement>();
+                    Point point{};
+                    if (!args.TryGetPosition(element, point)) return;
+                    args.Handled(true);
+                    activate((L"bookmarks-toolbar:context:" + id).c_str(), 0, element, {point.X, point.Y, 1, 1}, {});
+                });
                 if (row.GetNamedBoolean(L"draggable", false)) BindGesture(area, id, {});
                 children.push_back(area);
                 continue;
@@ -399,13 +505,15 @@ struct NativeBookmarksToolbar {
             }
             if (!overflow) {
                 TextBlock text;
-                text.Text(title);
+                text.Text(row.GetNamedString(L"caption", title));
                 text.TextTrimming(TextTrimming::CharacterEllipsis);
                 text.MaxWidth((std::max)(0.0, width - 26));
                 content.Children().Append(text);
             }
             button.Content(content);
-            ToolTipService::SetToolTip(button, winrt::box_value(title));
+            button.Tag(winrt::box_value(id));
+            auto tooltip = row.GetNamedString(L"tooltip", title);
+            if (!tooltip.empty()) ToolTipService::SetToolTip(button, winrt::box_value(tooltip));
             Automation::AutomationProperties::SetName(button, title);
             Automation::AutomationProperties::SetAutomationId(
                 button, overflow ? L"FennBookmarksOverflow" : L"FennBookmark-" + id);
@@ -413,17 +521,44 @@ struct NativeBookmarksToolbar {
             auto dispatch = [this, alive = std::weak_ptr<int>(lifetime), id](
                                 Button const& sender, std::wstring_view verb, uint32_t modifiers) {
                 if (alive.expired() || !activate) return;
+                if (verb == L"key-open" || verb == L"key-context") keyboardAnchor = id;
                 std::wstring command = L"bookmarks-toolbar:";
                 command.append(verb).append(L":").append(id.c_str());
                 activate(command.c_str(), modifiers, sender,
                          {0, 0, float(sender.ActualWidth()), float(sender.ActualHeight())}, {});
             };
-            button.Click([dispatch](auto const& sender, auto const&) {
-                dispatch(sender.template as<Button>(), L"open", Modifiers());
+            button.Click([dispatch, menu = kind != L"bookmark"](auto const& sender, auto const&) {
+                auto source = sender.template as<Button>();
+                dispatch(source, menu && source.FocusState() == FocusState::Keyboard ? L"key-open" : L"open",
+                         Modifiers());
             });
+            if (kind != L"bookmark") {
+                button.PointerEntered(
+                    [this, alive = std::weak_ptr<int>(lifetime), dispatch](auto const& sender, auto const&) {
+                        if (alive.expired()) return;
+                        auto next = sender.template as<Button>();
+                        if (menu.flyout && menu.flyout.IsOpen() && menu.anchor != next) dispatch(next, L"open", 0);
+                    });
+                button.PreviewKeyDown([dispatch](auto const& sender, auto const& args) {
+                    if (args.Key() == Windows::System::VirtualKey::Down && !Modifiers()) {
+                        args.Handled(true);
+                        dispatch(sender.template as<Button>(), L"key-open", 0);
+                    }
+                });
+            }
+            if (kind == L"bookmark") {
+                button.PointerEntered([dispatch](auto const& sender, auto const&) {
+                    dispatch(sender.template as<Button>(), L"enter", 0);
+                });
+                button.PointerExited([dispatch](auto const& sender, auto const&) {
+                    dispatch(sender.template as<Button>(), L"leave", 0);
+                });
+            }
             button.ContextRequested([dispatch](auto const& sender, auto const& e) {
                 e.Handled(true);
-                dispatch(sender.template as<Button>(), L"context", 0);
+                auto source = sender.template as<Button>();
+                Point point{};
+                dispatch(source, e.TryGetPosition(source, point) ? L"context" : L"key-context", 0);
             });
             if (!overflow && row.GetNamedBoolean(L"draggable", false)) {
                 auto url = row.GetNamedString(L"dragUrl", L"");
@@ -444,17 +579,30 @@ struct NativeBookmarksToolbar {
                                   true);
             }
             children.push_back(button);
+            nextButtons.push_back(button);
         }
 
         EndGesture();
         root.Children().Clear();
         for (auto const& child : children) root.Children().Append(child);
+        root.Children().Append(marker);
+        rightToLeft = rtl;
+        buttons = std::move(nextButtons);
+        if (restoreFocus && !buttons.empty()) {
+            auto found = std::find_if(buttons.begin(), buttons.end(), [&](auto const& button) {
+                return Automation::AutomationProperties::GetAutomationId(button) == focusedId;
+            });
+            (found == buttons.end() ? buttons[(std::min)(oldFocus, buttons.size() - 1)] : *found)
+                .Focus(FocusState::Keyboard);
+        }
         root.Margin(Thickness{0, top, 0, 0});
         root.Height(height);
         root.Visibility(children.empty() ? Visibility::Collapsed : Visibility::Visible);
         Automation::AutomationProperties::SetName(root, label);
         artwork = std::move(nextArtwork);
         ApplyArtwork(images);
+        RestorePopupFocus(state);
+        menu.Apply(state.GetNamedObject(L"menu", JObject()), buttons, root);
         if (children.empty()) {
             activeDrag.clear();
             if (systemSource == this) systemSource = nullptr;
