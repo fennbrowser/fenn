@@ -24,12 +24,16 @@ function fixture() {
 }
 test('shared menu preserves Firefox order, containers, policy and keyboard checkbox',async()=>{
   const f=fixture(),result={type:1,payload:{url:'https://example.test',isBlockable:true,helpUrl:'https://help.test',isManageable:true}};
+  // A context menu omits the result-menu-only keyboard checkbox (Bug 2086285).
   let items=await f.model.describeMenu(result);
   assert.deepEqual(Array.from(items.filter(i=>!i.separator),i=>i.action.openIn || i.action.command),
-    ['tab','container-tab','window','private-window','dismiss','help','manage','toggle-keyboard-accessible']);
+    ['tab','container-tab','window','private-window','dismiss','help','manage']);
   assert.equal(items[1].children[0].action.userContextId,'3');
   assert.equal(items[1].children[0].label,'Work');
-  assert.equal(items.at(-1).checked,true);
+  const commands=f.model.getMenuCommands(result,{showSkipMenuWithTabItem:true});
+  assert.equal(commands.at(-1).name,'toggle-keyboard-accessible');
+  assert.equal(commands.at(-1).checked,true);
+  assert.equal(commands.at(-2).name,'separator');
   f.input.isPrivate=true;
   items=await f.model.describeMenu(result);
   assert.ok(!items.some(i=>i.children));

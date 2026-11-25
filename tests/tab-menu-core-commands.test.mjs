@@ -219,6 +219,8 @@ test("core availability follows boundaries, unload preference and closed history
   assert.equal(first.get("close-start").enabled, false);
   assert.equal(first.get("move-end").enabled, true);
   assert.equal(first.get("restore").enabled, false);
+  // Firefox 161 (Bug 2063723): the disabled item reads in the singular.
+  assert.equal(first.get("restore").tabCount, 1);
   assert.equal(first.get("close-duplicates").enabled, false);
   assert.equal(f.describe(f.tabs[2]).get("move-end").enabled, false);
   assert.equal(first.get("unload").tabCount, 1);

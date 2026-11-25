@@ -87,8 +87,8 @@ test('private tracking commands still use Firefox operations on the captured pri
  const f=fixture();f.setPrivate();f.open();assert.equal(f.invoke(9),1);assert.ok(f.calls.some(c=>c[0]==='tracking-off'));assert.ok(!f.calls.some(c=>c[0]==='set' || c[0]==='remove'));
 });
 
-function trackers(f,{count=1,items=[{origin:'https://tracker.test',isAllowed:false}],blocking=true,index=3}={}){
- f.window.gTrustPanelHandler.getConnectionTrackingState=()=>({count,categories:[{index,blocking,keys:{general:index===1?'tracking-cookies':'fingerprinter',content:index===1?'cross-site-tracking-cookies':'fingerprinters'},title:'protections-blocking-fingerprinters',items}]});
+function trackers(f,{count=1,items=[{origin:'https://tracker.test',isAllowed:false}],blocking=true,index=3,blocked=items.length}={}){
+ f.window.gTrustPanelHandler.getConnectionTrackingState=()=>({count,categories:[{index,blocking,count:blocked,keys:{general:index===1?'tracking-cookies':'fingerprinter',content:index===1?'cross-site-tracking-cookies':'fingerprinters'},title:'protections-blocking-fingerprinters',items}]});
  return f;
 }
 test('zero blocked trackers omits summary and its commands',()=>{const f=fixture(),p=f.open();assert.equal(p.presentation.trackers.visible,false);assert.equal(f.invoke(10),2);});
@@ -118,4 +118,17 @@ test('changes outside the displayed origin page still revoke old commands',()=>{
 });
 test('combined localized tracker descriptions and shim states respect native field bounds',()=>{
  const f=trackers(fixture(),{items:[{origin:'https://shim.test',isAllowed:true,shimAllowed:true}]});f.panel.label=()=> 'x'.repeat(2048);const p=f.open();f.invoke(10);f.invoke(23);assert.ok(p.presentation.trackers.description.length<=4096);assert.ok(p.presentation.trackers.rows[0].state.length<=2048);
+});
+test('trackers blocked on several pages of the site show the Firefox page count and category total',()=>{
+ const f=trackers(fixture(),{count:3,blocked:3,items:[{origin:'https://a.test',isAllowed:false,count:2},{origin:'https://b.test',isAllowed:false,count:1}]}),p=f.open();
+ let args;f.window.gTrustPanelHandler.getConnectionTrackingState=(...a)=>{args=a;return {count:3,categories:[{index:3,blocking:true,count:3,keys:{general:'fingerprinter',content:'fingerprinters'},title:'protections-blocking-fingerprinters',items:[{origin:'https://a.test',isAllowed:false,count:2},{origin:'https://b.test',isAllowed:false,count:1}]}]};};
+ f.invoke(10);assert.deepEqual(args,[0,true]);assert.ok(p.presentation.trackers.rows[0].label.includes('{"count":3}'));
+ f.invoke(23);assert.equal(p.presentation.trackers.rows[0].label,'https://a.test content-blocking-tracker-count{"count":2}');assert.equal(p.presentation.trackers.rows[1].label,'https://b.test');
+});
+test('QWAC and EV identity apply only to a secure connection, as in the trust panel',()=>{
+ const f=fixture();f.c._qwac={organization:'Qualified Org'};
+ assert.equal(f.c.getConnectionSecurityInformation(),'secure-etsi');
+ f.c._state=f.flags.STATE_IS_BROKEN;assert.notEqual(f.c.getConnectionSecurityInformation(),'secure-etsi');
+ f.c._state=f.flags.STATE_IS_BROKEN|f.flags.STATE_IDENTITY_EV_TOPLEVEL;assert.notEqual(f.c.getConnectionSecurityInformation(),'secure-ev');
+ f.c._state=f.flags.STATE_IS_SECURE|f.flags.STATE_IDENTITY_EV_TOPLEVEL;f.c._qwac=null;assert.equal(f.c.getConnectionSecurityInformation(),'secure-ev');
 });
