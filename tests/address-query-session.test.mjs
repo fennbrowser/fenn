@@ -2702,11 +2702,13 @@ test('parent search recording uses strict pinned identity without selected-brows
   const source=readFileSync(new URL('../upstream/firefox/browser/components/urlbar/UrlbarParentController.sys.mjs',import.meta.url),'utf8');
   const start=source.indexOf('  recordSearch(searchData, browserId = null) {');
   const method=source.slice(start,source.indexOf('\n  /**',start));
-  const Parent=new Function(`return class { ${method} #recordSearchForBrowser(data){this.calls.push(data);} }`)();
+  const Parent=new Function(`return class { ${method} #searchSubmission(data){return {engineId:data.engineId};} #recordSearch(data){this.calls.push(data);} }`)();
   const p=new Parent(),selected={browserId:1},pinned={browserId:2};
   p.calls=[];p.browserWindow={gBrowser:{selectedBrowser:selected}};p.resolveTargetBrowser=()=>pinned;
   assert.equal(p.recordSearch({query:'q'},2),true);assert.equal(p.calls[0].browser,pinned);
   p.resolveTargetBrowser=()=>null;assert.equal(p.recordSearch({},2),false);
+  // The recording carries the submission the load path would build (Bug 2064712).
+  assert.deepEqual(p.calls[0].submission,{engineId:undefined});
   p.resolveTargetBrowser=()=>selected;assert.equal(p.recordSearch({},2),false);assert.equal(p.calls.length,1);
   assert.throws(()=>p.recordSearch({},0),/Invalid/);
   assert.equal(p.recordSearch({}),true);assert.equal(p.calls[1].browser,selected);
@@ -2872,6 +2874,11 @@ function parentLoadFixture() {
   const source=readFileSync(new URL('../upstream/firefox/browser/components/urlbar/UrlbarParentController.sys.mjs',import.meta.url),'utf8');
   const start=source.search(/^  prepareIndependentEngineSearchTarget\(/m);
   const methods=source.slice(start,source.indexOf('  /**\n   * Focuses the browser',start));
+  // The shared recording helpers the loads now call (Bug 2064712, 2082368).
+  const helperStart=source.indexOf('  #recordSearchInOpenedTab(searchData) {');
+  const helpers=source.slice(helperStart,source.indexOf('  /**\n   * Counts a zero-prefix',helperStart));
+  const submissionStart=source.indexOf('  #searchSubmission(');
+  const submission=source.slice(submissionStart,source.indexOf('\n  /**',submissionStart));
   const calls=[],browser={browserId:42,lastLocationChange:1,browsingContext:{currentWindowGlobal:{}},focus:()=>calls.push('focus')};
   let stateToken=null,lastCommit=null,latest=null;
   const owner={prepareRecovery:()=>({token:stateToken=latest={}}),isCurrent:(_b,t)=>t===stateToken,
@@ -2879,7 +2886,9 @@ function parentLoadFixture() {
     commit:(_b,t)=>{if(t!==stateToken)return false;lastCommit=t;stateToken=null;return true;},
     discard:(_b,t)=>{if(t!==stateToken)return false;stateToken=null;return true;}};
   const lazy={independentUrlbarBrowserState:owner,UrlbarUtils:{isPersistedSearchTermsEnabled:()=>true,
-    loadRequestToUrl:request=>({url:request.urlLoad?.url,postData:null})}};
+    loadRequestToUrl:(request,sap)=>({url:request.urlLoad?.url ?? (request.engineSearch && 'https://engine.test/?q='+request.engineSearch.query),postData:null,submission:request.engineSearch?{partnerCode:'',sap}:null}),
+    getSearchQueryUrl:(engine,query,sap)=>['https://engine.test/?q='+query,null,{partnerCode:'',sap}]},
+    SearchService:{getEngineById:id=>({id,name:'Engine'})}};
   const modelFixture=fixture();lazy.UrlbarSearchModeModel=modelFixture.sandbox.UrlbarSearchModeModel;
   lazy.UrlbarCompositionModel=modelFixture.sandbox.UrlbarCompositionModel;lazy.UrlbarShared=modelFixture.sandbox.UrlbarShared;modelFixture.session.close();
   lazy.ReaderMode={getOriginalUrlObjectForDisplay:()=>null};
@@ -2888,7 +2897,9 @@ function parentLoadFixture() {
   const Parent=new Function('lazy','Cr','claimBounceForLoad',`return class {
     isPrivate=false;
     #currentLoad=null;#currentLoadRecovery=null;#currentLoadGeneration=0;#destroyed=false;#isAddressbar=true;#oneOffSearchTabs=new WeakMap();#independentEngineTargets=new WeakMap();#actor={};
-    #recordSearchForBrowser(data){this.recorded?.(data);}
+    #recordSearch(data){this.recorded?.(data);}
+    ${helpers}
+    ${submission}
     #prepareAddressbarLoad(data){this.prepare?.(data);}
     destroy(){this.#destroyed=true;this.#currentLoad=null;this.#discardCurrentLoadRecovery();}
     describeCurrentPageRevert(){return this.recoveryDescription??null;}
