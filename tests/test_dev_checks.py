@@ -20,6 +20,18 @@ spec.loader.exec_module(python_fast)
 
 
 class DevChecksTests(unittest.TestCase):
+    def test_focused_shell_core_runs_only_the_locked_cargo_suite(self):
+        tools = {"cargo": "prepared-cargo", "cbindgen": None}
+        for cargo_exit, expected in [(0, 0), (101, 1)]:
+            with self.subTest(exit=cargo_exit), patch.object(dev, "resolve", return_value=tools), \
+                    patch.object(dev.subprocess, "run", return_value=subprocess.CompletedProcess([], cargo_exit, "")) as run, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(dev.run_checks("shell-core"), expected)
+                run.assert_called_once()
+                self.assertEqual(run.call_args.args[0], [
+                    "prepared-cargo", "test", "--offline", "--locked", "--manifest-path", "native/ShellCore/Cargo.toml"])
+                self.assertEqual(run.call_args.kwargs["env"]["CARGO_NET_OFFLINE"], "true")
+
     def test_bootstrap_stops_at_failed_phase_and_prints_tool_only_retry(self):
         root = Path(__file__).resolve().parents[1]
         bootstrap = runpy.run_path(str(root / "fenn.py"))["bootstrap_windows"]
@@ -72,6 +84,7 @@ class DevChecksTests(unittest.TestCase):
         cli = Path(__file__).resolve().parents[1] / "fenn.py"
         cases = [
             (["doctor"], ("doctor",)),
+            (["test", "shell-core"], ("shell-core",)),
             (["check", "fast", "--python-workers", "1", "--python-profile", "profile.json"],
              ("fast", 1, Path("profile.json"))),
         ]

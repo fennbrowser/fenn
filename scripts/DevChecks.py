@@ -131,6 +131,12 @@ def doctor(checks, tools, baseline):
     print("This diagnosis does not prove SDK restore, compilation, runtime compatibility, or patch content equality.")
 
 
+def test_shell_core(checks, cargo):
+    checks.run("ShellCore", [cargo, "test", "--offline", "--locked",
+                             "--manifest-path", "native/ShellCore/Cargo.toml"],
+               missing=None if cargo else "Cargo is missing; run the doctor.")
+
+
 def fast(checks, tools, python_workers=DEFAULT_PYTHON_WORKERS, python_profile=None):
     python = sys.executable
     problem = source_problem(checks.root)
@@ -146,9 +152,7 @@ def fast(checks, tools, python_workers=DEFAULT_PYTHON_WORKERS, python_profile=No
                missing=problem)
     checks.run("Navigation toolbar ledger", [python, "scripts/Check-NavigationToolbarLedger.py"],
                missing=problem)
-    checks.run("ShellCore", [tools["cargo"], "test", "--offline", "--locked",
-                             "--manifest-path", "native/ShellCore/Cargo.toml"],
-               missing=None if tools["cargo"] else "Cargo is missing; run the doctor.")
+    test_shell_core(checks, tools["cargo"])
     js_tests = sorted(str(path.relative_to(checks.root)) for path in (checks.root / "tests").glob("*.test.mjs"))
     checks.run("JavaScript contracts", [tools["node"], "--test", *js_tests],
                missing=problem or (None if tools["node"] else "Node is missing; run the doctor.")
@@ -192,6 +196,8 @@ def run_checks(mode, python_workers=DEFAULT_PYTHON_WORKERS, python_profile=None)
     checks = Checks(ROOT, env)
     if mode == "doctor":
         doctor(checks, tools, json.loads((ROOT / "configs/toolchain-baseline.json").read_text()))
+    elif mode == "shell-core":
+        test_shell_core(checks, tools["cargo"])
     else:
         fast(checks, tools, python_workers, python_profile)
     return checks.finish()
