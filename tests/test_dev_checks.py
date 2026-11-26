@@ -20,6 +20,26 @@ spec.loader.exec_module(python_fast)
 
 
 class DevChecksTests(unittest.TestCase):
+    def test_bootstrap_stops_at_failed_phase_and_prints_tool_only_retry(self):
+        root = Path(__file__).resolve().parents[1]
+        bootstrap = runpy.run_path(str(root / "fenn.py"))["bootstrap_windows"]
+        reference = Path("local Firefox")
+        for source_exit, tool_exit in [(17, None), (0, 23), (0, 0)]:
+            results = [subprocess.CompletedProcess([], source_exit)]
+            if tool_exit is not None:
+                results.append(subprocess.CompletedProcess([], tool_exit))
+            with self.subTest(source=source_exit, tools=tool_exit), patch("subprocess.run", side_effect=results) as run:
+                stderr = io.StringIO()
+                with contextlib.redirect_stderr(stderr):
+                    self.assertEqual(bootstrap(root, reference), source_exit or tool_exit)
+                expected = [unittest.mock.call([sys.executable, str(root / "scripts/Bootstrap-Firefox.py"),
+                                                "prepare", "--reference", str(reference.absolute())], cwd=root)]
+                mach = [r".\scripts\Invoke-Mach.ps1", "--no-interactive", "bootstrap", "--application-choice", "browser"]
+                if tool_exit is not None:
+                    expected.append(unittest.mock.call(["powershell.exe", "-NoProfile", "-File", *mach], cwd=root))
+                self.assertEqual(run.call_args_list, expected)
+                self.assertEqual(" ".join(mach) in stderr.getvalue(), bool(tool_exit))
+
     def test_windows_browser_commands_delegate_from_checkout_root(self):
         root = Path(__file__).resolve().parents[1]
         cli = root / "fenn.py"
@@ -38,7 +58,8 @@ class DevChecksTests(unittest.TestCase):
 
     def test_unsupported_hosts_and_job_limits_fail_before_launch(self):
         cli = Path(__file__).resolve().parents[1] / "fenn.py"
-        for host, args in [("darwin", ["run"]), ("linux", ["build"]), ("win32", ["build", "--jobs", "0"])]:
+        for host, args in [("darwin", ["run"]), ("linux", ["build"]), ("linux", ["bootstrap"]),
+                           ("win32", ["build", "--jobs", "0"])]:
             with self.subTest(host=host, args=args), patch.object(sys, "argv", [str(cli), *args]), \
                     patch.object(sys, "path", sys.path.copy()), patch.object(sys, "dont_write_bytecode"), \
                     patch.object(sys, "platform", host), patch("subprocess.run") as run, \
