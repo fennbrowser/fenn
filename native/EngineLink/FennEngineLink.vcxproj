@@ -24,7 +24,7 @@
   </PropertyGroup>
   <ItemDefinitionGroup>
     <ClCompile><AdditionalIncludeDirectories>$(MSBuildThisFileDirectory)..\..\bridge\v2;$(MSBuildThisFileDirectory)..\..\native\WinUIPane\Generated Files;$(MSBuildThisFileDirectory)..\..\.cache\nuget\native\Microsoft.WindowsAppSDK.InteractiveExperiences.2.1.9\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories><ExceptionHandling>Sync</ExceptionHandling><LanguageStandard>stdcpp20</LanguageStandard><WarningLevel>Level4</WarningLevel><TreatWarningAsError>true</TreatWarningAsError><RuntimeLibrary>MultiThreaded</RuntimeLibrary><AdditionalOptions>/utf-8 /bigobj %(AdditionalOptions)</AdditionalOptions></ClCompile>
-    <Link><AdditionalDependencies>$(MSBuildThisFileDirectory)..\..\build\shell-core\x86_64-pc-windows-msvc\release\fenn_shell_core.lib;ntdll.lib;userenv.lib;ws2_32.lib;dbghelp.lib;runtimeobject.lib;d3d11.lib;dwmapi.lib;ole32.lib;oleaut32.lib;uiautomationcore.lib;user32.lib;gdi32.lib;%(AdditionalDependencies)</AdditionalDependencies></Link>
+    <Link><AdditionalDependencies>$(MSBuildThisFileDirectory)..\..\build\shell-core\x86_64-pc-windows-msvc\release\fenn_shell_core.lib;synchronization.lib;ntdll.lib;userenv.lib;ws2_32.lib;dbghelp.lib;runtimeobject.lib;d3d11.lib;dwmapi.lib;ole32.lib;oleaut32.lib;uiautomationcore.lib;user32.lib;gdi32.lib;%(AdditionalDependencies)</AdditionalDependencies></Link>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(FennEngineLinkTesting)'=='true'">
     <ClCompile><PreprocessorDefinitions>FENN_ENGINE_LINK_TESTING;%(PreprocessorDefinitions)</PreprocessorDefinitions></ClCompile>
