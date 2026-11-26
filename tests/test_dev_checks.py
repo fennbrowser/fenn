@@ -20,6 +20,33 @@ spec.loader.exec_module(python_fast)
 
 
 class DevChecksTests(unittest.TestCase):
+    def test_windows_browser_commands_delegate_from_checkout_root(self):
+        root = Path(__file__).resolve().parents[1]
+        cli = root / "fenn.py"
+        for args, script, options in [
+            (["build"], "Build-FennDev.ps1", []),
+            (["build", "--jobs", "4"], "Build-FennDev.ps1", ["-Jobs", "4"]),
+            (["run"], "Start-FennPane.ps1", []),
+        ]:
+            with self.subTest(args=args), patch.object(sys, "argv", [str(cli), *args]), \
+                    patch.object(sys, "path", sys.path.copy()), patch.object(sys, "dont_write_bytecode"), \
+                    patch.object(sys, "platform", "win32"), patch("subprocess.run") as run:
+                run.return_value.returncode = 23
+                self.assertEqual(runpy.run_path(str(cli))["main"](), 23)
+                run.assert_called_once_with(
+                    ["powershell.exe", "-NoProfile", "-File", str(root / "scripts" / script), *options], cwd=root)
+
+    def test_unsupported_hosts_and_job_limits_fail_before_launch(self):
+        cli = Path(__file__).resolve().parents[1] / "fenn.py"
+        for host, args in [("darwin", ["run"]), ("linux", ["build"]), ("win32", ["build", "--jobs", "0"])]:
+            with self.subTest(host=host, args=args), patch.object(sys, "argv", [str(cli), *args]), \
+                    patch.object(sys, "path", sys.path.copy()), patch.object(sys, "dont_write_bytecode"), \
+                    patch.object(sys, "platform", host), patch("subprocess.run") as run, \
+                    contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
+                runpy.run_path(str(cli))["main"]()
+            self.assertEqual(error.exception.code, 2)
+            run.assert_not_called()
+
     def test_contributor_commands_forward_options_and_exit_status(self):
         cli = Path(__file__).resolve().parents[1] / "fenn.py"
         cases = [
