@@ -59,6 +59,7 @@ class DevChecksTests(unittest.TestCase):
             (["build"], "Build-FennDev.ps1", []),
             (["build", "--jobs", "4"], "Build-FennDev.ps1", ["-Jobs", "4"]),
             (["run"], "Start-FennPane.ps1", []),
+            (["package"], "Package-Fenn.ps1", ["-Unsigned"]),
         ]:
             with self.subTest(args=args), patch.object(sys, "argv", [str(cli), *args]), \
                     patch.object(sys, "path", sys.path.copy()), patch.object(sys, "dont_write_bytecode"), \
@@ -71,6 +72,7 @@ class DevChecksTests(unittest.TestCase):
     def test_unsupported_hosts_and_job_limits_fail_before_launch(self):
         cli = Path(__file__).resolve().parents[1] / "fenn.py"
         for host, args in [("darwin", ["run"]), ("linux", ["build"]), ("linux", ["bootstrap"]),
+                           ("linux", ["package"]), ("darwin", ["package"]), ("win32", ["package", "--release"]),
                            ("win32", ["build", "--jobs", "0"])]:
             with self.subTest(host=host, args=args), patch.object(sys, "argv", [str(cli), *args]), \
                     patch.object(sys, "path", sys.path.copy()), patch.object(sys, "dont_write_bytecode"), \
