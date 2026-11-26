@@ -1,10 +1,13 @@
 """Keeps shared build options aligned and the host trial development-only."""
+import json
 from pathlib import Path
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+DEV_RUST = json.loads((ROOT / "configs/toolchain-baseline.json").read_text(encoding="utf-8"))["rust"]
 DEVELOPMENT_ONLY = {"ac_add_options --enable-fenn-development-native-host",
-                    "ac_add_options --enable-debug-symbols"}
+                    "ac_add_options --enable-debug-symbols",
+                    f"export RUSTUP_TOOLCHAIN={DEV_RUST}"}
 RELEASE_ONLY = {"ac_add_options --disable-debug-symbols",
                 "ac_add_options --enable-release", "ac_add_options MOZ_PGO=1",
                 "ac_add_options --enable-lto=cross", "export RUSTUP_TOOLCHAIN=1.95.0"}
@@ -12,7 +15,8 @@ RELEASE_ONLY = {"ac_add_options --disable-debug-symbols",
 
 def options(name):
     lines = (ROOT / "configs" / name).read_text(encoding="utf-8").splitlines()
-    return [line.strip() for line in lines if line.strip() and not line.lstrip().startswith("#")]
+    directives = ("ac_add_options ", "mk_add_options ", "export ")
+    return [line.strip() for line in lines if line.lstrip().startswith(directives)]
 
 
 def objdir(lines):
