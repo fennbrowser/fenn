@@ -794,6 +794,7 @@ def main():
         print(f"Published to App Installer feed: {latest['feed']}")
     write_latest(lane, latest)
     print(f"Validated {'Store upload' if lane.store else 'development'} MSIX: {output}")
+    print(f"Package report: {run / 'package-report.json'}")
     print(f"SHA-256: {result['sha256']}")
 
 
