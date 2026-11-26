@@ -3,7 +3,9 @@ import contextlib
 import importlib.util
 import io
 from pathlib import Path
+import runpy
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -18,6 +20,22 @@ spec.loader.exec_module(python_fast)
 
 
 class DevChecksTests(unittest.TestCase):
+    def test_contributor_commands_forward_options_and_exit_status(self):
+        cli = Path(__file__).resolve().parents[1] / "fenn.py"
+        cases = [
+            (["doctor"], ("doctor",)),
+            (["check", "fast", "--python-workers", "1", "--python-profile", "profile.json"],
+             ("fast", 1, Path("profile.json"))),
+        ]
+        for argv, expected in cases:
+            with self.subTest(argv=argv), patch.object(sys, "argv", [str(cli), *argv]), \
+                    patch.object(sys, "path", sys.path.copy()), patch.object(sys, "dont_write_bytecode"), \
+                    patch.dict(sys.modules, DevChecks=dev), patch.object(dev, "run_checks", return_value=7) as run:
+                with self.assertRaises(SystemExit) as result:
+                    runpy.run_path(str(cli), run_name="__main__")
+                self.assertEqual(result.exception.code, 7)
+                run.assert_called_once_with(*expected)
+
     def test_missing_and_failing_checks_do_not_stop_independent_checks(self):
         checks = dev.Checks(Path.cwd(), {})
         responses = [subprocess.CompletedProcess([], 2, "failure\n"),
