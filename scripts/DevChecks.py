@@ -176,25 +176,33 @@ def fast(checks, tools, python_workers=DEFAULT_PYTHON_WORKERS, python_profile=No
                   "Outside the fast lane; see CONTRIBUTING.md for build and integration commands.")
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("doctor", "fast"))
+def add_fast_options(parser):
     parser.add_argument("--python-workers", type=int, choices=(1, 2), default=DEFAULT_PYTHON_WORKERS,
                         help="maximum Python test workers for fast (default: %(default)s)")
     parser.add_argument("--python-profile", type=Path,
                         help="write Python module timings and outcomes from fast as JSON")
-    args = parser.parse_args()
+
+
+def run_checks(mode, python_workers=DEFAULT_PYTHON_WORKERS, python_profile=None):
     env, shared = environment(ROOT)
     tools = resolve(ROOT, env, shared)
     # The same resolved generator is used for both diagnosis and verification.
     if tools["cbindgen"]:
         env["CBINDGEN"] = tools["cbindgen"]
     checks = Checks(ROOT, env)
-    if args.mode == "doctor":
+    if mode == "doctor":
         doctor(checks, tools, json.loads((ROOT / "configs/toolchain-baseline.json").read_text()))
     else:
-        fast(checks, tools, args.python_workers, args.python_profile)
+        fast(checks, tools, python_workers, python_profile)
     return checks.finish()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("mode", choices=("doctor", "fast"))
+    add_fast_options(parser)
+    args = parser.parse_args()
+    return run_checks(args.mode, args.python_workers, args.python_profile)
 
 
 if __name__ == "__main__":

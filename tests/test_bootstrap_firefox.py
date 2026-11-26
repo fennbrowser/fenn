@@ -146,9 +146,9 @@ class BootstrapTests(unittest.TestCase):
         self.assertFalse((self.project / "upstream/firefox").exists())
 
     def test_verification_uses_committed_patches_and_isolated_outputs(self):
-        (self.project / "scripts").mkdir()
-        (self.project / "scripts/DevChecks.py").write_text(
-            "import json, os\nfrom pathlib import Path\n"
+        (self.project / "fenn.py").write_text(
+            "import json, os, sys\nfrom pathlib import Path\n"
+            "assert sys.argv[1:] == ['check', 'fast']\n"
             "Path('artifacts/test-env.json').write_text(json.dumps({k: os.environ[k] "
             "for k in ('CARGO_TARGET_DIR', 'TEMP')}))\n")
         bootstrap.git(self.project, "init")
@@ -168,8 +168,7 @@ class BootstrapTests(unittest.TestCase):
 
 
     def test_failed_fast_checks_leave_failure_report_and_source(self):
-        (self.project / "scripts").mkdir()
-        (self.project / "scripts/DevChecks.py").write_text("raise SystemExit(7)\n")
+        (self.project / "fenn.py").write_text("raise SystemExit(7)\n")
         bootstrap.git(self.project, "init")
         bootstrap.git(self.project, "add", ".")
         self.commit(self.project)
