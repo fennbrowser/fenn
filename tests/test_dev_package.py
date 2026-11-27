@@ -10,6 +10,7 @@ import sys
 import tempfile
 import types
 import unittest
+from unittest.mock import patch
 from urllib.parse import unquote
 from uuid import uuid4
 import xml.etree.ElementTree as ET
@@ -664,6 +665,68 @@ class DevPackageTests(unittest.TestCase):
             path, hashes = self.fixture(Path(temp), private_runtime=True)
             with self.assertRaisesRegex(ValueError, "Private Windows App SDK runtime"):
                 self.validate(path, hashes)
+
+
+class BuildOriginTests(unittest.TestCase):
+    def test_refresh_reuse_changed_inputs_and_legacy(self):
+        provenance = load("BuildProvenance")
+        trees = patch.object(provenance, "matches_tree", return_value=True)
+        self.addCleanup(trees.stop)
+        trees.start()
+        with tempfile.TemporaryDirectory() as temp:
+            obj = Path(temp)
+            binary = obj / "dist/bin/fenn.exe"
+            binary.parent.mkdir(parents=True)
+            binary.write_bytes(b"build A")
+            source = {"fennRevision": "a" * 40, "firefoxBase": "b" * 40, "fennDirty": False}
+            files = {"FennPane.dll": "native hash"}
+            token = uuid4().hex
+            def origin(clean, refreshed=None, payload=files):
+                return provenance.origin(obj, clean, refreshed, payload, files)
+
+            self.assertEqual(origin("clean")["fennRevision"], "unknown")
+            provenance.write(obj / provenance.BUILD, {"id": token, "native": files, "source": source,
+                                                      "raw": provenance.raw_digest(obj, files)})
+            self.assertEqual(provenance.refresh_token(obj), token)
+            self.assertEqual(origin("clean")["fennRevision"], "unknown")
+            self.assertEqual(origin("clean", token), source)
+            self.assertEqual(origin("clean"), source)
+            self.assertEqual(origin("modified")["fennRevision"], "unknown")
+            self.assertEqual(origin("clean", payload={"FennPane.dll": "new"})["fennRevision"], "unknown")
+            binary.write_bytes(b"build B")
+            self.assertEqual(provenance.refresh_token(obj), "")
+            self.assertEqual(origin("clean"), source)
+            self.assertEqual(origin("modified", token)["fennRevision"], "unknown")
+
+    def test_build_patch_and_package_recipe_must_match_the_actual_firefox_tree(self):
+        provenance = load("BuildProvenance")
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            firefox = root / "upstream/firefox"
+            firefox.mkdir(parents=True)
+            def git(cwd, *args):
+                return subprocess.check_output(["git", "-C", str(cwd), "-c", "user.name=test",
+                                                "-c", "user.email=test@localhost", *args])
+
+            for repo in (root, firefox):
+                git(repo, "init", "--quiet")
+                git(repo, "commit", "--quiet", "--allow-empty", "-m", "base")
+            pin = git(firefox, "rev-parse", "HEAD").decode().strip()
+            provenance.write(root / "configs/toolchain-baseline.json", {"firefox": {"commit": pin}})
+            manifest = firefox / "package-manifest.in"
+            manifest.write_bytes(b"recipe A\n")
+            git(firefox, "add", manifest.name)
+            patches = root / "patches"
+            patches.mkdir()
+            exported = patches / "0001-fenn-winui-pane.patch"
+            exported.write_bytes(git(firefox, "diff", "--cached", "--binary"))
+            source = provenance.source(root)
+            self.assertEqual(source["fennRevision"], git(root, "rev-parse", "HEAD").decode().strip())
+            exported.write_bytes(exported.read_bytes().replace(b"+recipe A", b"+recipe B"))
+            self.assertEqual(provenance.source(root)["fennRevision"], "unknown")
+            self.assertTrue(provenance.matches_tree(firefox, source["firefoxTree"]))
+            manifest.write_bytes(b"local packaging recipe\n")
+            self.assertFalse(provenance.matches_tree(firefox, source["firefoxTree"]))
 
 
 if __name__ == "__main__":
