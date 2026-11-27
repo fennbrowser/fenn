@@ -667,6 +667,13 @@ def main():
     provenance = load_script("BuildProvenance")
     if args.adblock_assets and (lane.store or args.release_build):
         parser.error("development adblock assets cannot enter release/Store packages")
+    if (objdir / "fenn-wsl-pending-build").exists():
+        parser.error("Run a full WSL development build to finish staging before packaging.")
+    if (objdir / "fenn-wsl-pending-package").exists():
+        if args.payload_status:
+            print("WSL Firefox package publication needs a retry")
+            raise SystemExit(10)
+        parser.error("Refresh the incomplete WSL Firefox package before packaging.")
     if args.payload_status:
         current, reason = payload_status(objdir / "dist", staged_pane_names(load_script("Stage-WinUIPane")))
         stamp = provenance.read(objdir / provenance.BUILD)
