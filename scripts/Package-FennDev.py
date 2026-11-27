@@ -637,6 +637,7 @@ def stage_adblock(payload, objdir, assets=None, trusted_root=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--refreshed-build-id", help=argparse.SUPPRESS)
     parser.add_argument("--payload-status", action="store_true",
                         help="only report whether the clean payload needs `mach package` (exit 0 current, 10 stale)")
     parser.add_argument("--version", type=version_string,
@@ -663,10 +664,15 @@ def main():
     lane = select_lane(args.loose, args.unsigned, args.store, args.release_build)
     objdir = firefox_objdir(lane, args.release_build)
     build_kind = "release" if objdir == RELEASE_OBJDIR else "development"
+    provenance = load_script("BuildProvenance")
     if args.adblock_assets and (lane.store or args.release_build):
         parser.error("development adblock assets cannot enter release/Store packages")
     if args.payload_status:
         current, reason = payload_status(objdir / "dist", staged_pane_names(load_script("Stage-WinUIPane")))
+        stamp = provenance.read(objdir / provenance.BUILD)
+        if (current and stamp and stamp.get("id") != provenance.read(objdir / provenance.CLEAN).get("id")
+                and provenance.refresh_token(objdir)):
+            current, reason = False, "first clean package for this browser build"
         print(f"Firefox {build_kind} payload {'current' if current else 'stale'}: {reason}")
         raise SystemExit(0 if current else 10)
     if args.sdk_bin is None:
@@ -720,6 +726,7 @@ def main():
         json.dumps({"minVersion": min_version, **record}, indent=2) + "\n", encoding="utf-8")
     payload = run / "payload"
     shutil.copytree(clean, payload)
+    clean_digest = provenance.tree_digest(payload) if (objdir / provenance.BUILD).is_file() else None
     stage_adblock(payload, objdir, args.adblock_assets, args.adblock_trusted_root)
     # This pinned Firefox ZIP manifest omits the MSIX-only background COM server.
     shutil.copyfile(msix_server, payload / msix_server.name)
@@ -757,6 +764,10 @@ def main():
     runtime_names = record["files"]
     common = {"firefoxVersion": browser_version, "firefoxBuild": build_kind, "runtimeFramework": framework["PackageFullName"],
               "payloadSha256": expected_hashes}
+    common["browserBuildOrigin"] = provenance.origin(
+        objdir, clean_digest, args.refreshed_build_id, expected_hashes,
+        [p.name for p in [*native_sources, msix_server]])
+    common["packagingRevision"] = provenance.git(ROOT, "rev-parse", "HEAD") or "unknown"
 
     if args.loose:
         result = validate_layout(layout, args.version, expected_hashes, min_version, runtime_names, lane)

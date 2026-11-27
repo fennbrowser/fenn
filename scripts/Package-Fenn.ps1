@@ -47,40 +47,56 @@ $packager = Join-Path $PSScriptRoot 'Package-FennDev.py'
 $started = Get-Date
 # Development builds iterate; only the release build is optimized for shipping.
 $release = $Store -or $ReleaseBuild
-# The normal development lane gets a verified feed baseline without asset flags.
-# Explicit asset/root overrides retain their existing test-only path.
-if (-not $release -and -not $AdblockAssets) {
-    & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'Stage-FennAdblock.ps1')
-    if ($LASTEXITCODE) { throw "Adblock preparation failed: $LASTEXITCODE" }
-}
-$buildArgs = @()
-if ($Store) { $buildArgs += '--store' }
-elseif ($ReleaseBuild) { $buildArgs += '--release-build' }
+# These commands share the Firefox object directory and the clean package cache.
+$buildLock = $null
+$origin = $null
+try {
+    $devObj = Join-Path $projectRoot 'build/firefox'
+    if (-not $release -and (Test-Path -LiteralPath $devObj -PathType Container)) {
+        $buildLock = [IO.File]::Open((Join-Path $devObj 'fenn-build.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
+    }
+    # The normal development lane gets a verified feed baseline without asset flags.
+    # Explicit asset/root overrides retain their existing test-only path.
+    if (-not $release -and -not $AdblockAssets) {
+        & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'Stage-FennAdblock.ps1')
+        if ($LASTEXITCODE) { throw "Adblock preparation failed: $LASTEXITCODE" }
+    }
+    $buildArgs = @()
+    if ($Store) { $buildArgs += '--store' }
+    elseif ($ReleaseBuild) { $buildArgs += '--release-build' }
 
-$repackage = [bool]$RefreshPayload
-if (-not $ReusePayload -and -not $RefreshPayload) {
-    & $python $packager --payload-status @buildArgs
-    if ($LASTEXITCODE -eq 10) { $repackage = $true }
-    elseif ($LASTEXITCODE) { throw "Firefox payload check failed: $LASTEXITCODE" }
+    $repackage = [bool]$RefreshPayload
+    if (-not $ReusePayload -and -not $RefreshPayload) {
+        & $python $packager --payload-status @buildArgs
+        if ($LASTEXITCODE -eq 10) { $repackage = $true }
+        elseif ($LASTEXITCODE) { throw "Firefox payload check failed: $LASTEXITCODE" }
+    }
+    if ($repackage) {
+        if (-not $release) {
+            $origin = & $python (Join-Path $PSScriptRoot 'BuildProvenance.py') refresh-token
+            if ($LASTEXITCODE) { throw "Build origin check failed: $LASTEXITCODE" }
+        }
+        # mach.sh selects the mozconfig, and with it the object directory, from FENN_MOZCONFIG.
+        $previousMozconfig = $env:FENN_MOZCONFIG
+        $env:FENN_MOZCONFIG = $(if ($release) { 'mozconfig.release' } else { 'mozconfig' })
+        try { & powershell -NoProfile -ExecutionPolicy Bypass -File $mach package }
+        finally { $env:FENN_MOZCONFIG = $previousMozconfig }
+        if ($LASTEXITCODE) { throw "Firefox packaging failed: $LASTEXITCODE" }
+    }
+    $packageArgs = @($packager, '--sdk-bin', $SdkBin) + $buildArgs
+    if ($origin) { $packageArgs += '--refreshed-build-id', $origin }
+    if ($AdblockAssets) { $packageArgs += '--adblock-assets', $AdblockAssets }
+    if ($AdblockTrustedRoot) { $packageArgs += '--adblock-trusted-root', $AdblockTrustedRoot }
+    if ($Version) { $packageArgs += '--version', $Version }
+    if ($KeepIntermediates) { $packageArgs += '--keep-intermediates' }
+    if ($RegisterInPlace) { $packageArgs += '--loose' }
+    if ($Unsigned) { $packageArgs += '--unsigned' }
+    if ($Publish) { $packageArgs += '--publish' }
+    & powershell -NoProfile -ExecutionPolicy Bypass -File $mach python --virtualenv build @packageArgs
+    if ($LASTEXITCODE) { throw "MSIX generation failed: $LASTEXITCODE" }
+} finally {
+    if ($buildLock) { $buildLock.Dispose() }
 }
-if ($repackage) {
-    # mach.sh selects the mozconfig, and with it the object directory, from FENN_MOZCONFIG.
-    $previousMozconfig = $env:FENN_MOZCONFIG
-    $env:FENN_MOZCONFIG = $(if ($release) { 'mozconfig.release' } else { 'mozconfig' })
-    try { & powershell -NoProfile -ExecutionPolicy Bypass -File $mach package }
-    finally { $env:FENN_MOZCONFIG = $previousMozconfig }
-    if ($LASTEXITCODE) { throw "Firefox packaging failed: $LASTEXITCODE" }
-}
-$packageArgs = @($packager, '--sdk-bin', $SdkBin) + $buildArgs
-if ($AdblockAssets) { $packageArgs += '--adblock-assets', $AdblockAssets }
-if ($AdblockTrustedRoot) { $packageArgs += '--adblock-trusted-root', $AdblockTrustedRoot }
-if ($Version) { $packageArgs += '--version', $Version }
-if ($KeepIntermediates) { $packageArgs += '--keep-intermediates' }
-if ($RegisterInPlace) { $packageArgs += '--loose' }
-if ($Unsigned) { $packageArgs += '--unsigned' }
-if ($Publish) { $packageArgs += '--publish' }
-& powershell -NoProfile -ExecutionPolicy Bypass -File $mach python --virtualenv build @packageArgs
-if ($LASTEXITCODE) { throw "MSIX generation failed: $LASTEXITCODE" }
 if (-not ($Install -or $Smoke)) { return }
 
 # The packager records what it just produced; never act on an older build's record.
