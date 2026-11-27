@@ -58,6 +58,7 @@ class DevChecksTests(unittest.TestCase):
         for args, script, options in [
             (["build"], "Build-FennDev.ps1", []),
             (["build", "--jobs", "4"], "Build-FennDev.ps1", ["-Jobs", "4"]),
+            (["build", "--frontend", "--jobs", "2"], "Build-FennDev.ps1", ["-Frontend", "-Jobs", "2"]),
             (["run"], "Start-FennPane.ps1", []),
             (["package"], "Package-Fenn.ps1", ["-Unsigned"]),
         ]:

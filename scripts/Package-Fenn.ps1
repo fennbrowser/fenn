@@ -82,6 +82,10 @@ try {
         try { & powershell -NoProfile -ExecutionPolicy Bypass -File $mach package }
         finally { $env:FENN_MOZCONFIG = $previousMozconfig }
         if ($LASTEXITCODE) { throw "Firefox packaging failed: $LASTEXITCODE" }
+        if (-not $release) {
+            & $python (Join-Path $PSScriptRoot 'BuildProvenance.py') clean-refreshed
+            if ($LASTEXITCODE) { throw "Updating the clean Firefox payload record failed: $LASTEXITCODE" }
+        }
     }
     $packageArgs = @($packager, '--sdk-bin', $SdkBin) + $buildArgs
     if ($origin) { $packageArgs += '--refreshed-build-id', $origin }

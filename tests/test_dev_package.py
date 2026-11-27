@@ -697,6 +697,19 @@ class BuildOriginTests(unittest.TestCase):
             self.assertEqual(provenance.refresh_token(obj), "")
             self.assertEqual(origin("clean"), source)
             self.assertEqual(origin("modified", token)["fennRevision"], "unknown")
+            staged = load("Stage-WinUIPane").STAGED
+            for name in ("xul.dll", *staged):
+                (binary.parent / name).touch()
+            pri = binary.parent / "fenn-shell.pri"
+            pri.unlink()
+            with self.assertRaisesRegex(SystemExit, "Missing staged fenn-shell.pri"):
+                provenance.begin_frontend(obj, staged)
+            self.assertEqual(origin("clean"), source)
+            pri.touch()
+            provenance.begin_frontend(obj, staged)
+            self.assertFalse((obj / provenance.BUILD).exists())
+            self.assertTrue(provenance.read(obj / provenance.CLEAN)["frontendRefreshRequired"])
+            self.assertEqual(origin("clean")["fennRevision"], "unknown")
 
     def test_build_patch_and_package_recipe_must_match_the_actual_firefox_tree(self):
         provenance = load("BuildProvenance")

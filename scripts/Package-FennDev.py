@@ -670,7 +670,10 @@ def main():
     if args.payload_status:
         current, reason = payload_status(objdir / "dist", staged_pane_names(load_script("Stage-WinUIPane")))
         stamp = provenance.read(objdir / provenance.BUILD)
-        if (current and stamp and stamp.get("id") != provenance.read(objdir / provenance.CLEAN).get("id")
+        clean_record = provenance.read(objdir / provenance.CLEAN)
+        if clean_record.get("frontendRefreshRequired"):
+            current, reason = False, "frontend build requires a fresh Firefox payload"
+        if (current and stamp and stamp.get("id") != clean_record.get("id")
                 and provenance.refresh_token(objdir)):
             current, reason = False, "first clean package for this browser build"
         print(f"Firefox {build_kind} payload {'current' if current else 'stale'}: {reason}")
