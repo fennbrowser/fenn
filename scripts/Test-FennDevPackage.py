@@ -46,6 +46,16 @@ def loaded_modules(pid):
         kernel.CloseHandle(handle)
 
 
+def window_owner_pid(hwnd):
+    user = ctypes.WinDLL("user32", use_last_error=True)
+    user.GetWindowThreadProcessId.argtypes = [W.HWND, ctypes.POINTER(W.DWORD)]
+    user.GetWindowThreadProcessId.restype = W.DWORD
+    pid = W.DWORD()
+    if not user.GetWindowThreadProcessId(hwnd, ctypes.byref(pid)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return pid.value
+
+
 def runtime_modules(pid):
     """Every module the framework supplies must load from that framework: one runtime
     per process, in every lane (MSIX, identity package, bootstrapped unpackaged)."""
@@ -176,10 +186,15 @@ def main():
                 raise AssertionError(f"Firefox-branded feature names or launcher icons remain: {identity}")
             if any(value is not False for value in identity["sponsored"].values()):
                 raise AssertionError(f"Sponsored content or stories are on by default: {identity['sponsored']}")
-            runtime = runtime_modules(state["pid"])
+            hwnd = int(state["hwnd"], 16)
+            owner = window_owner_pid(hwnd)
+            if package_full_name(owner) != package:
+                raise AssertionError(f"Window owner PID {owner} does not match browser package {package}")
+            runtime = runtime_modules(owner)
+            runtime["pid"] = owner
             command = ["powershell", "-NoProfile", "-Mta", "-File",
                        str(ROOT / "tests/native/SelectPaneTab.ps1"), "-BrowserProcessId", str(state["pid"]),
-                       "-WindowHandle", str(int(state["hwnd"], 16))]
+                       "-WindowHandle", str(hwnd)]
             rows = subprocess.check_output(command + ["-Mode", "Inspect"], timeout=30).decode("utf-8-sig")
             subprocess.run(command + ["-Mode", "Add"], check=True, timeout=30)
             deadline = time.monotonic() + 10
