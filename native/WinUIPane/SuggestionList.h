@@ -14,6 +14,7 @@
 // they feed stay with the owning NativeAddress, since Action() must read
 // the selected row directly to build outgoing messages.
 struct SuggestionList {
+    static constexpr double kMaxHeight = 160;
     using JObject = winrt::Windows::Data::Json::JsonObject;
 
     std::function<void(winrt::hstring const&, winrt::hstring const&)> activateButton;
@@ -130,7 +131,7 @@ struct SuggestionList {
         using namespace winrt::Microsoft::UI::Xaml::Controls;
         Automation::AutomationProperties::SetName(list, L"Address suggestions");
         Automation::AutomationProperties::SetAutomationId(list, L"FennSuggestions");
-        list.MaxHeight(160);
+        list.MaxHeight(kMaxHeight);
         list.SelectionMode(ListViewSelectionMode::Single);
         // Results must appear immediately, including the first realization.
         // Override the stock ListView entrance/add/delete/reposition transitions.
