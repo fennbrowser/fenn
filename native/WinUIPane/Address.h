@@ -177,7 +177,7 @@ struct NativeAddress {
             }
             editorMotion.Begin();
         }
-        PlacePopup();
+        SchedulePopupPlacement();
     }
     std::unique_ptr<NativeNavigationToolbar> navigation;
     std::function<void(winrt::hstring const&)> navigate;
@@ -209,6 +209,7 @@ struct NativeAddress {
     GlobalActionsPanel actions;
     Microsoft::UI::Xaml::Controls::Primitives::Popup popup{nullptr};
     Microsoft::UI::Xaml::Controls::StackPanel popupContent{nullptr};
+    Microsoft::UI::Xaml::Controls::ScrollViewer popupActionsViewport{nullptr};
     NativeShellCore& shell;
     // Cached WinUI/JSON observations; lifecycle decisions and IDs live in Rust.
     winrt::hstring session, pending, visibility, observedText, lastEditedText;
@@ -1663,7 +1664,17 @@ struct NativeAddress {
         popupContent = StackPanel();
         popupContent.Spacing(4);
         popupContent.Children().Append(suggestions.list);
-        popupContent.Children().Append(actions.panel);
+        popupActionsViewport = ScrollViewer();
+        popupActionsViewport.HorizontalScrollMode(ScrollMode::Disabled);
+        popupActionsViewport.HorizontalScrollBarVisibility(ScrollBarVisibility::Disabled);
+        popupActionsViewport.VerticalScrollBarVisibility(ScrollBarVisibility::Auto);
+        popupActionsViewport.IsTabStop(false);
+        popupActionsViewport.Visibility(Visibility::Collapsed);
+        popupActionsViewport.Content(actions.panel);
+        popupActionsViewport.ViewChanged([this, alive = std::weak_ptr<int>(lifetime)](auto const&, auto const&) {
+            if (!alive.expired()) ScheduleVisibilityReport();
+        });
+        popupContent.Children().Append(popupActionsViewport);
         auto border =
             Markup::XamlReader::Load(
                 LR"(<Border xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Background="{ThemeResource SolidBackgroundFillColorBaseBrush}" BorderBrush="{ThemeResource SurfaceStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8" Padding="4"/>)")
@@ -1672,9 +1683,6 @@ struct NativeAddress {
         popup = Primitives::Popup();
         popup.Child(border);
         popup.ShouldConstrainToRootBounds(false);
-        popup.PlacementTarget(header);
-        popup.DesiredPlacement(Primitives::PopupPlacementMode::BottomEdgeAlignedLeft);
-        root.Children().Append(popup);
         popup.Opened([this, alive = std::weak_ptr<int>(lifetime)](auto const&, auto const&) {
             if (!alive.expired()) ScheduleVisibilityReport();
         });
@@ -1714,13 +1722,81 @@ struct NativeAddress {
     // Refuses user edits while no startup draft or browser session owns the
     // text. Unlike IsReadOnly, it keeps the focused editor's focus visuals.
     bool startupLocked{};
+    bool popupPlacementQueued{};
+    void SchedulePopupPlacement() {
+        if (popupPlacementQueued || !popup || !popup.IsOpen()) return;
+        auto queue = Dispatching::DispatcherQueue::GetForCurrentThread();
+        if (!queue) return;
+        popupPlacementQueued = queue.TryEnqueue([this, alive = std::weak_ptr<int>(lifetime)] {
+            if (alive.expired()) return;
+            popupPlacementQueued = false;
+            if (popup.IsOpen()) PlacePopup();
+        });
+    }
     void PlacePopup() {
-        if (!popup || !root.XamlRoot()) return;
-        popup.XamlRoot(root.XamlRoot());
-        popupContent.Width(std::max(240.0, root.ActualWidth() - 10));
-        popup.HorizontalOffset(0);
-        // WinUI places the popup relative to the retained editor header.
-        popup.VerticalOffset(0);
+        const auto xamlRoot = root.XamlRoot();
+        if (!popup || !xamlRoot) return;
+        if (popup.XamlRoot() != xamlRoot) popup.XamlRoot(xamlRoot);
+        if (field.ActualHeight() <= 0) return;
+        auto island = xamlRoot.ContentIsland();
+        if (!island) return;
+        auto converter = island.CoordinateConverter();
+        auto anchor = field.TransformToVisual(nullptr).TransformBounds(
+            {0, 0, float(field.ActualWidth()), float(field.ActualHeight())});
+        const auto center = converter.ConvertLocalToScreen(
+            Windows::Foundation::Point{anchor.X + anchor.Width / 2, anchor.Y + anchor.Height / 2});
+        MONITORINFO monitor{sizeof(monitor)};
+        if (!GetMonitorInfoW(MonitorFromPoint({center.X, center.Y}, MONITOR_DEFAULTTONEAREST), &monitor)) return;
+        const auto& work = monitor.rcWork;
+        const auto area = converter.ConvertScreenToLocal(
+            Windows::Graphics::RectInt32{work.left, work.top, work.right - work.left, work.bottom - work.top});
+
+        // Keep the popup windowed above the page HWND. WinUI's root-unconstrained
+        // placement does not flip it at the work area, so place its measured child
+        // in island coordinates. Leave room for the native popup frame and shadow.
+        constexpr double frameInset = 10;
+        const double left = area.X + frameInset, right = std::max(left, area.X + area.Width - frameInset);
+        const double top = area.Y + frameInset, bottom = std::max(top, area.Y + area.Height - frameInset);
+        auto child = popup.Child().as<Microsoft::UI::Xaml::Controls::Border>();
+        const auto padding = child.Padding(), border = child.BorderThickness();
+        const double chromeWidth = padding.Left + padding.Right + border.Left + border.Right;
+        const double chromeHeight = padding.Top + padding.Bottom + border.Top + border.Bottom;
+        const double width =
+            std::clamp(std::max(240.0, root.ActualWidth() - 10), 0.0, std::max(0.0, right - left - chromeWidth));
+        if (popupContent.Width() != width) popupContent.Width(width);
+        if (suggestions.list.MaxHeight() != SuggestionList::kMaxHeight)
+            suggestions.list.MaxHeight(SuggestionList::kMaxHeight);
+        constexpr auto unlimited = std::numeric_limits<float>::infinity();
+        const Windows::Foundation::Size measure{float(width), unlimited};
+        suggestions.list.Measure(measure);
+        actions.panel.Measure(measure);
+        const double listHeight = suggestions.list.DesiredSize().Height;
+        const double actionHeight = actions.panel.DesiredSize().Height;
+        const double spacing = actions.visuals.empty() ? 0 : popupContent.Spacing();
+        const double desired = listHeight + actionHeight + spacing + chromeHeight;
+        const double anchorTop = std::clamp(double(anchor.Y), top, bottom);
+        const double anchorBottom = std::clamp(double(anchor.Y) + anchor.Height, top, bottom);
+        const double below = bottom - anchorBottom, above = anchorTop - top;
+        const bool placeAbove = desired > below && above > below;
+        const double available = placeAbove ? above : below;
+        // Results and actions scroll independently, keeping the ListView's
+        // selection, viewport reporting and keyboard navigation together.
+        constexpr double rowHeight = 36;
+        const double innerHeight = std::max(0.0, available - chromeHeight - spacing);
+        const double actionRoom = std::max(0.0, innerHeight - std::min(listHeight, rowHeight));
+        const double listRoom = innerHeight - std::min(actionHeight, actionRoom);
+        if (listHeight > listRoom) suggestions.list.MaxHeight(listRoom);
+        const double actionLimit = actionHeight > actionRoom ? actionRoom : unlimited;
+        if (popupActionsViewport.MaxHeight() != actionLimit) popupActionsViewport.MaxHeight(actionLimit);
+        child.Measure({float(right - left), unlimited});
+        const auto size = child.DesiredSize();
+        const double x = std::clamp(double(anchor.X), left, std::max(left, right - size.Width));
+        const bool rtl = child.FlowDirection() == Microsoft::UI::Xaml::FlowDirection::RightToLeft;
+        const double offset = x + (rtl ? size.Width : 0);
+        const double y =
+            std::clamp(placeAbove ? anchorTop - size.Height : anchorBottom, top, std::max(top, bottom - size.Height));
+        if (popup.HorizontalOffset() != offset) popup.HorizontalOffset(offset);
+        if (popup.VerticalOffset() != y) popup.VerticalOffset(y);
     }
     winrt::hstring Sync(JObject const& snapshot, bool retainEditor = false) {
         using namespace Microsoft::UI::Xaml;
@@ -2245,6 +2321,8 @@ struct NativeAddress {
                                      modesFingerprint, true, true);
             mode.Sync(snapshot, modesDecision != SHELL_ADDRESS_SECTION_DECISION_IGNORED);
             actions.Sync(snapshot);
+            if (popupActionsViewport.Visibility() != actions.panel.Visibility())
+                popupActionsViewport.Visibility(actions.panel.Visibility());
             shell.PublishAddress(uint64_t(checkedEdit), checkedComplete || suggestions.HasCurrentRows());
         } catch (...) {
             syncing = false;
@@ -2252,11 +2330,12 @@ struct NativeAddress {
         }
         syncing = false;
         if (popup) {
-            PlacePopup();
             // Firefox may open the query before its first result arrives. Keep
             // that logical state, but do not paint an empty padded border.
             // Retained visual rows still count even while their actions are stale.
-            popup.IsOpen(checkedOpen && (suggestions.list.Items().Size() || !actions.visuals.empty()));
+            const bool show = checkedOpen && (suggestions.list.Items().Size() || !actions.visuals.empty());
+            if (show) PlacePopup();
+            popup.IsOpen(show);
         }
         if (interaction.FocusWithin() && !interaction.Holding()) {
             // Recover focus after row mutation before opening a requested menu.
@@ -2310,12 +2389,10 @@ struct NativeAddress {
             for (auto const& id : suggestions.VisibleIds()) current.insert(id);
         for (auto const& visual : actions.visuals) {
             if (popup && !popup.IsOpen()) continue;
-            if (!root.XamlRoot() || visual.button.ActualHeight() <= 0) continue;
-            auto origin = visual.button.TransformToVisual(popupContent ? popupContent : root).TransformPoint({0, 0});
-            auto size = popupContent ? Windows::Foundation::Size{float(popupContent.ActualWidth()),
-                                                                 float(popupContent.ActualHeight())}
-                                     : root.XamlRoot().Size();
-            if (origin.Y < size.Height && origin.Y + visual.button.ActualHeight() > 0 && origin.X < size.Width &&
+            if (!popupActionsViewport || !root.XamlRoot() || visual.button.ActualHeight() <= 0) continue;
+            const auto origin = visual.button.TransformToVisual(popupActionsViewport).TransformPoint({0, 0});
+            const auto width = popupActionsViewport.ActualWidth(), height = popupActionsViewport.ViewportHeight();
+            if (origin.Y < height && origin.Y + visual.button.ActualHeight() > 0 && origin.X < width &&
                 origin.X + visual.button.ActualWidth() > 0)
                 current.insert(visual.resultId);
         }
