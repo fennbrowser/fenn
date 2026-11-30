@@ -51,6 +51,15 @@ $release = $Store -or $ReleaseBuild
 $buildLock = $null
 $origin = $null
 try {
+    if ($release) {
+        $state = [IO.Directory]::CreateDirectory((Join-Path $projectRoot '.cache/release-worker'))
+        $buildLock = [IO.File]::Open((Join-Path $state.FullName 'worker.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
+        $latestAttempt = Get-ChildItem -LiteralPath $state.FullName -Directory |
+            Where-Object { $_.Name -match '^\d{6}$' } | Sort-Object Name -Descending | Select-Object -First 1
+        if ($latestAttempt -and !(Test-Path -LiteralPath (Join-Path $latestAttempt.FullName 'result.json') -PathType Leaf)) {
+            throw 'Release worker attempt incomplete. Complete the release build before packaging.'
+        }
+    }
     $devObj = Join-Path $projectRoot 'build/firefox'
     if (-not $release -and (Test-Path -LiteralPath $devObj -PathType Container)) {
         $buildLock = [IO.File]::Open((Join-Path $devObj 'fenn-build.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
