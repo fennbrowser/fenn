@@ -20,6 +20,7 @@ from pathlib import Path, PurePosixPath
 import re
 import shutil
 import subprocess
+import sys
 import uuid
 from urllib.parse import unquote
 import xml.etree.ElementTree as ET
@@ -191,11 +192,25 @@ def next_version(series, *known):
     return f"{series[0]}.{series[1]}.{build}.0"
 
 
+def windows_query(description, script):
+    # Let Windows PowerShell discover its own Cert: provider and Appx module
+    # even when the contributor launched fenn.py from PowerShell 7.
+    env = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}
+    try:
+        result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                                 "$ErrorActionPreference = 'Stop'\n" + script],
+                                env=env, check=True, capture_output=True, text=True)
+    except subprocess.CalledProcessError as error:
+        diagnostic = (error.stderr or error.stdout or "").strip().splitlines()
+        reason = diagnostic[0] if diagnostic else f"Windows PowerShell exited with code {error.returncode}"
+        raise RuntimeError(f"{description}: {reason}") from error
+    return result.stdout.strip()
+
+
 def installed_version(lane=DEV):
     query = (f"Get-AppxPackage -Name {lane.identity} | Where-Object {{ $_.Architecture -eq 'X64' -and "
              f"$_.Publisher -eq '{lane.publisher}' }} | ForEach-Object {{ $_.Version }}")
-    output = subprocess.run(["powershell", "-NoProfile", "-Command", query],
-                            check=True, capture_output=True, text=True).stdout.split()
+    output = windows_query(f"Could not query the installed {lane.identity} version", query).split()
     return max(output, key=version_key) if output else None
 
 
@@ -234,8 +249,7 @@ def installed_framework(min_version):
     """The newest installed x64 framework at or above the floor, for validation."""
     query = (f"Get-AppxPackage -Name {RUNTIME_FRAMEWORK} | Where-Object Architecture -eq X64 | "
              "Select-Object PackageFullName,Version,Publisher,InstallLocation | ConvertTo-Json")
-    output = subprocess.run(["powershell", "-NoProfile", "-Command", query],
-                            check=True, capture_output=True, text=True).stdout.strip()
+    output = windows_query(f"Could not query the installed {RUNTIME_FRAMEWORK} framework", query)
     packages = json.loads(output) if output else []
     packages = [packages] if isinstance(packages, dict) else packages
     usable = [p for p in packages if p["Publisher"] == RUNTIME_PUBLISHER
@@ -460,12 +474,11 @@ def signing_certificate(publisher):
               "Sort-Object NotAfter -Descending | Select-Object -First 1 | ForEach-Object { "
               "ConvertTo-Json -Compress @{ Thumbprint = $_.Thumbprint; NotAfter = $_.NotAfter.ToString('o'); "
               "Trusted = Test-Path ('Cert:\\LocalMachine\\TrustedPeople\\' + $_.Thumbprint) } }")
-    output = subprocess.run(["powershell", "-NoProfile", "-Command", script],
-                            check=True, capture_output=True, text=True).stdout.strip()
+    output = windows_query(f"Could not read Windows certificate stores for {publisher}", script)
     if not output:
         raise FileNotFoundError(f"No code-signing certificate for {publisher} in CurrentUser\\My. Run "
-                                "scripts\\Initialize-DevSigning.ps1 once from an elevated PowerShell, "
-                                "or build with -Unsigned")
+                                "scripts\\Initialize-DevSigning.ps1 once from an elevated PowerShell "
+                                "under the account that builds the signed package.")
     return json.loads(output)
 
 
@@ -591,7 +604,6 @@ def appinstaller_xml(feed_uri, package_uri, lane, version):
 
 def registered_feed_version():
     query = f"""
-$ErrorActionPreference = 'Stop'
 $p = Get-AppxPackage -Name {DEV.identity} | Where-Object {{ $_.Publisher -eq '{DEV.publisher}' -and $_.Architecture -eq 'X64' }}
 if ($p) {{
     $settings = Get-AppxPackageAutoUpdateSettings -PackageFamilyName $p.PackageFamilyName
@@ -599,8 +611,7 @@ if ($p) {{
     if ($uri -and $uri.IsFile) {{ $uri.LocalPath }}
 }}
 """
-    location = subprocess.run(["powershell", "-NoProfile", "-Command", query],
-                              check=True, capture_output=True, text=True).stdout.strip()
+    location = windows_query(f"Could not read the {DEV.identity} App Installer feed registration", query)
     feed = FEED_DIR / f"{DEV.identity}.appinstaller"
     if not location or Path(location).resolve() != feed.resolve():
         raise ValueError(f"Run from the checkout serving the installed Fenn.Dev feed. "
@@ -890,5 +901,14 @@ def main():
     print(f"SHA-256: {result['sha256']}")
 
 
+def cli():
+    try:
+        main()
+    except (OSError, ValueError, RuntimeError, ET.ParseError) as error:
+        if "--check-update" not in sys.argv[1:]:
+            raise
+        sys.exit(f"Development update preflight failed: {error}")
+
+
 if __name__ == "__main__":
-    main()
+    cli()

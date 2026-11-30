@@ -72,7 +72,7 @@ try {
     }
     if ($CurrentUpdate) {
         & $python $packager --check-update --sdk-bin $SdkBin
-        if ($LASTEXITCODE) { throw "Development update prerequisites failed: $LASTEXITCODE" }
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
     }
     # The normal development lane gets a verified feed baseline without asset flags.
     # Explicit asset/root overrides retain their existing test-only path.
