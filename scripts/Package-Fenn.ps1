@@ -24,6 +24,7 @@ param(
     # Publish the signed package to the local App Installer feed (artifacts/msix-feed);
     # an installation made from the feed then updates itself from it.
     [switch]$Publish,
+    [switch]$CurrentUpdate,
     # Install the new package (the loose lane registers itself), then smoke-test it.
     # With -Publish, -Install installs through the feed.
     [switch]$Install,
@@ -31,6 +32,11 @@ param(
     [string]$SdkBin = 'C:/Program Files (x86)/Windows Kits/10/bin/10.0.26100.0/x64'
 )
 $ErrorActionPreference = 'Stop'
+if ($CurrentUpdate) {
+    if ($Unsigned -or $ReleaseBuild -or $Store -or $RegisterInPlace -or $ReusePayload -or $RefreshPayload -or
+        $Install -or $Smoke -or $AdblockAssets -or $Version) { throw '-CurrentUpdate requires standard signed development packaging.' }
+    $Publish = $true
+}
 if ($AdblockTrustedRoot -and -not $AdblockAssets) { throw '-AdblockTrustedRoot requires -AdblockAssets.' }
 if ($AdblockAssets -and ($Store -or $ReleaseBuild)) { throw 'Adblock test assets are development-only.' }
 if ($AdblockAssets) { $AdblockAssets = (Resolve-Path -LiteralPath $AdblockAssets).Path }
@@ -63,6 +69,10 @@ try {
     $devObj = Join-Path $projectRoot 'build/firefox'
     if (-not $release -and (Test-Path -LiteralPath $devObj -PathType Container)) {
         $buildLock = [IO.File]::Open((Join-Path $devObj 'fenn-build.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
+    }
+    if ($CurrentUpdate) {
+        & $python $packager --check-update --sdk-bin $SdkBin
+        if ($LASTEXITCODE) { throw "Development update prerequisites failed: $LASTEXITCODE" }
     }
     # The normal development lane gets a verified feed baseline without asset flags.
     # Explicit asset/root overrides retain their existing test-only path.
@@ -104,6 +114,7 @@ try {
     if ($KeepIntermediates) { $packageArgs += '--keep-intermediates' }
     if ($RegisterInPlace) { $packageArgs += '--loose' }
     if ($Unsigned) { $packageArgs += '--unsigned' }
+    if ($CurrentUpdate) { $packageArgs += '--current-update' }
     if ($Publish) { $packageArgs += '--publish' }
     & powershell -NoProfile -ExecutionPolicy Bypass -File $mach python --virtualenv build @packageArgs
     if ($LASTEXITCODE) { throw "MSIX generation failed: $LASTEXITCODE" }
