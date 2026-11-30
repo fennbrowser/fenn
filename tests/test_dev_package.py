@@ -82,6 +82,24 @@ class DevPackageTests(unittest.TestCase):
                 else:
                     self.assertEqual(package.current_update_source(provenance), source)
 
+    def test_certificate_query_uses_windows_module_paths_and_reports_the_provider_error(self):
+        reason = "Get-ChildItem : Cannot find drive. A drive with the name 'Cert' does not exist."
+        failure = subprocess.CalledProcessError(1, ["powershell.exe"], stderr=reason + "\nAt line:1 char:1")
+        with patch.dict(os.environ, PSModulePath="PowerShell7Modules"), patch("subprocess.run", side_effect=failure) as run:
+            with self.assertRaisesRegex(RuntimeError, "Could not read Windows certificate stores") as caught:
+                package.signing_certificate(package.DEV.publisher)
+            self.assertIn(reason, str(caught.exception))
+            self.assertFalse(any(k.upper() == "PSMODULEPATH" for k in run.call_args.kwargs["env"]))
+            self.assertEqual(os.environ["PSModulePath"], "PowerShell7Modules")
+
+    def test_preflight_cli_reports_the_failed_prerequisite(self):
+        with patch.object(sys, "argv", ["packager", "--check-update"]), patch.object(
+                package, "main", side_effect=FileNotFoundError("Missing build prerequisite: makepri.exe")):
+            with self.assertRaises(SystemExit) as exit_info:
+                package.cli()
+            self.assertEqual(exit_info.exception.code,
+                             "Development update preflight failed: Missing build prerequisite: makepri.exe")
+
     def test_update_preflight_stops_before_packaging(self):
         with tempfile.TemporaryDirectory() as temp, ExitStack() as stack:
             root = Path(temp)
