@@ -4,6 +4,7 @@ import hashlib
 import importlib.util
 import json
 import os
+from contextlib import ExitStack
 from pathlib import Path
 import subprocess
 import sys
@@ -54,6 +55,81 @@ RUNTIME = ["Microsoft.UI.Xaml.dll", "resources.pri"]
 
 
 class DevPackageTests(unittest.TestCase):
+    def test_update_requires_matching_registered_feed(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(package, "FEED_DIR", Path(temp)):
+            feed = Path(temp) / "Fenn.Dev.appinstaller"
+            feed.write_bytes(package.appinstaller_xml(feed.as_uri(), "file:///package.msix", package.DEV, "161.0.4.0"))
+            for location in ("", str(feed.with_name("other.appinstaller")), str(feed)):
+                with self.subTest(location=location), patch("subprocess.run") as run:
+                    run.return_value.stdout = location
+                    if location == str(feed):
+                        self.assertEqual(package.registered_feed_version(), "161.0.4.0")
+                    else:
+                        with self.assertRaisesRegex(ValueError, "registered"):
+                            package.registered_feed_version()
+
+    def test_update_requires_a_known_clean_matching_build(self):
+        source = {"fennDirty": False, "fennRevision": "abcd", "firefoxTree": "tree"}
+        for changes in ({}, {"fennDirty": True}, {"fennRevision": "unknown"}, {"firefoxTree": "other"}):
+            with self.subTest(changes=changes):
+                current = {**source, **changes}
+                recorded = current if "firefoxTree" not in changes else source
+                provenance = types.SimpleNamespace(BUILD="stamp", source=lambda _: current,
+                                                   read=lambda _: {"source": recorded})
+                if changes:
+                    with self.assertRaisesRegex(ValueError, "matching full"):
+                        package.current_update_source(provenance)
+                else:
+                    self.assertEqual(package.current_update_source(provenance), source)
+
+    def test_update_preflight_stops_before_packaging(self):
+        with tempfile.TemporaryDirectory() as temp, ExitStack() as stack:
+            root = Path(temp)
+            browser = root / "dist/bin"
+            browser.mkdir(parents=True)
+            server = browser / "msixcomserver.dll"
+            server.touch()
+            (browser / "fenn.exe").touch()
+            (browser / "application.ini").write_text("[App]\nVersion=161.0\n")
+            for name in ("makeappx", "mt", "makepri", "signtool"):
+                (root / f"{name}.exe").touch()
+
+            def mock(name, **kwargs):
+                return stack.enter_context(patch.object(package, name, **kwargs))
+
+            stack.enter_context(patch.object(sys, "argv", ["packager", "--check-update", "--sdk-bin", temp]))
+            stack.enter_context(patch.object(package, "DEV_OBJDIR", root))
+            stamp = {"native": {server.name: package.sha256(server)}}
+            origin = unittest.mock.Mock(BUILD="stamp")
+            origin.read.return_value = stamp
+            staging = types.SimpleNamespace(production_sources=lambda: [])
+            mock("load_script", side_effect={"BuildProvenance": origin, "Stage-WinUIPane": staging}.__getitem__)
+            mock("current_update_source")
+            cert = mock("signing_certificate", return_value={"Trusted": True})
+            mock("installed_framework")
+            mock("framework_record")
+            mock("installed_version", return_value="161.0.3.0")
+            feed = mock("registered_feed_version", return_value="161.0.4.0")
+            mock("built_versions", return_value=[])
+            mkdir = stack.enter_context(patch.object(Path, "mkdir", side_effect=AssertionError("started packaging")))
+            publish = mock("publish_feed")
+            package.main()
+            origin.refresh_token.return_value = ""
+            with self.assertRaisesRegex(ValueError, "Build outputs changed"):
+                package.main()
+            origin.refresh_token.return_value = "valid"
+            server.write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError, "Build outputs changed"):
+                package.main()
+            feed.return_value = "162.0.1.0"
+            with self.assertRaisesRegex(ValueError, "must be newer"):
+                package.main()
+            cert.return_value = {"Trusted": False}
+            with self.assertRaisesRegex(ValueError, "trusted"):
+                package.main()
+            mkdir.assert_not_called()
+            publish.assert_not_called()
+
     def test_version_bounds_and_upgrade_format(self):
         self.assertEqual(package.version_string("0.1.0.0"), "0.1.0.0")
         for value in ("0.0.0.0", "1.2.3", "1.2.3.4", "01.2.3.0", "1.65536.0.0", "../1.0.0.0"):

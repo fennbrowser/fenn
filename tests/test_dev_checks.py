@@ -61,6 +61,7 @@ class DevChecksTests(unittest.TestCase):
             (["build", "--frontend", "--jobs", "2"], "Build-FennDev.ps1", ["-Frontend", "-Jobs", "2"]),
             (["run"], "Start-FennPane.ps1", []),
             (["package"], "Package-Fenn.ps1", ["-Unsigned"]),
+            (["package", "--update"], "Package-Fenn.ps1", ["-CurrentUpdate"]),
         ]:
             with self.subTest(args=args), patch.object(sys, "argv", [str(cli), *args]), \
                     patch.object(sys, "path", sys.path.copy()), patch.object(sys, "dont_write_bytecode"), \

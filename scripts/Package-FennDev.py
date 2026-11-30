@@ -589,6 +589,37 @@ def appinstaller_xml(feed_uri, package_uri, lane, version):
     return ET.tostring(root, encoding="utf-8", xml_declaration=True) + b"\n"
 
 
+def registered_feed_version():
+    query = f"""
+$ErrorActionPreference = 'Stop'
+$p = Get-AppxPackage -Name {DEV.identity} | Where-Object {{ $_.Publisher -eq '{DEV.publisher}' -and $_.Architecture -eq 'X64' }}
+if ($p) {{
+    $settings = Get-AppxPackageAutoUpdateSettings -PackageFamilyName $p.PackageFamilyName
+    $uri = [uri]$settings.AppInstallerUri
+    if ($uri -and $uri.IsFile) {{ $uri.LocalPath }}
+}}
+"""
+    location = subprocess.run(["powershell", "-NoProfile", "-Command", query],
+                              check=True, capture_output=True, text=True).stdout.strip()
+    feed = FEED_DIR / f"{DEV.identity}.appinstaller"
+    if not location or Path(location).resolve() != feed.resolve():
+        raise ValueError(f"Run from the checkout serving the installed Fenn.Dev feed. "
+                         f"Expected {feed}, registered {location or 'no local feed'}.")
+    main = ET.parse(feed).find(f"{{{APPINSTALLER_NS}}}MainPackage")
+    if main is None or main.get("Name") != DEV.identity or main.get("Publisher") != DEV.publisher:
+        raise ValueError(f"Unexpected package identity in {feed}")
+    return version_string(main.attrib["Version"])
+
+
+def current_update_source(provenance):
+    source = provenance.source(ROOT)
+    if (source["fennDirty"] is not False or source["fennRevision"] == "unknown"
+            or source != provenance.read(DEV_OBJDIR / provenance.BUILD).get("source")):
+        raise ValueError("A clean checkout and a matching full development build are required. "
+                         "Prepare the pinned Firefox source and run python fenn.py build.")
+    return source
+
+
 def publish_feed(package, lane, version, feed_dir=FEED_DIR):
     """Copy the package into the feed and point the feed at it. The previous
     package stays for an install that may still be reading it."""
@@ -654,6 +685,8 @@ def main():
                        help=f"build the unsigned {STORE.identity} release package for Partner Center upload")
     parser.add_argument("--release-build", action="store_true",
                         help=f"package the PGO/LTO release build ({RELEASE_OBJDIR.name}); --store always does")
+    parser.add_argument("--check-update", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--current-update", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--publish", action="store_true",
                         help=f"also publish the signed package to the App Installer feed in {FEED_DIR.name}")
     parser.add_argument("--keep-intermediates", action="store_true",
@@ -673,7 +706,11 @@ def main():
         if args.payload_status:
             print("WSL Firefox package publication needs a retry")
             raise SystemExit(10)
-        parser.error("Refresh the incomplete WSL Firefox package before packaging.")
+        if not args.check_update:
+            parser.error("Refresh the incomplete WSL Firefox package before packaging.")
+    strict = args.current_update or args.check_update
+    if strict and (lane is not DEV or args.adblock_assets or (args.current_update and not args.publish)):
+        parser.error("current updates require standard signed development feed packaging")
     if args.payload_status:
         current, reason = payload_status(objdir / "dist", staged_pane_names(load_script("Stage-WinUIPane")))
         stamp = provenance.read(objdir / provenance.BUILD)
@@ -691,6 +728,8 @@ def main():
         parser.error("--publish needs the signed development lane (no --loose, --unsigned, --store or --release-build)")
     if lane.signed:
         certificate = signing_certificate(lane.publisher)
+        if strict and not certificate["Trusted"]:
+            raise ValueError("The development signing certificate must already be trusted before publishing.")
         if not certificate["Trusted"]:
             print(f"Warning: certificate {certificate['Thumbprint']} is not in LocalMachine\\TrustedPeople; "
                   "installing will fail until Initialize-DevSigning.ps1 trusts it")
@@ -708,7 +747,10 @@ def main():
     if objdir == RELEASE_OBJDIR and not (objdir / "dist/bin" / f"{APP_NAME}.exe").is_file():
         raise FileNotFoundError(f"No release build in {objdir}; build it with FENN_MOZCONFIG=mozconfig.release "
                                 "(see configs/mozconfig.release)")
-    for required in (makeappx, mt, signtool, makepri, clean / f"{APP_NAME}.exe", clean / "omni.ja", msix_server,
+    browser = objdir / "dist/bin" if args.check_update else clean
+    if not args.check_update and not (clean / "omni.ja").is_file():
+        raise FileNotFoundError(f"Missing clean Firefox archive in {clean}")
+    for required in (makeappx, mt, signtool, makepri, browser / f"{APP_NAME}.exe", msix_server,
                      *native_sources):
         if not required.is_file():
             raise FileNotFoundError(f"Missing build prerequisite: {required}")
@@ -716,16 +758,30 @@ def main():
     min_version = runtime_min_version()
     framework = installed_framework(min_version)
     record = framework_record(framework)
-    browser_version = firefox_version(clean)
+    browser_version = firefox_version(browser)
     if lane.store:
         check_store_version(objdir, browser_version)
     installed = installed_version(lane)
+    feed_version = registered_feed_version() if strict else None
+    if strict and not installed:
+        raise ValueError("Install the signed development browser from this checkout's App Installer feed first.")
     if args.version is None:
         # The loose lane's registration is its only record; its runs are superseded.
         built = [] if args.loose else built_versions(lane.runs_dir, lane.identity)
-        args.version = next_version(firefox_series(browser_version), installed, *built)
+        args.version = next_version(firefox_series(browser_version), installed, feed_version, *built)
         print(f"Version {args.version}: Firefox {browser_version} package build "
               f"{version_key(args.version)[2]}; installed {installed or 'none'}")
+    if strict:
+        if any(version_key(args.version) <= version_key(v) for v in (installed, feed_version)):
+            raise ValueError(f"Package {args.version} must be newer than installed {installed} and feed {feed_version}")
+        current_update_source(provenance)
+        if args.check_update:
+            stamp = provenance.read(objdir / provenance.BUILD)
+            hashes = {p.name: sha256(p) for p in (*native_sources, msix_server)}
+            if hashes != stamp.get("native") or not provenance.refresh_token(objdir):
+                raise ValueError("Build outputs changed. Run python fenn.py build before packaging an update.")
+            print("Development update prerequisites passed.")
+            return
     if installed and version_key(args.version) <= version_key(installed):
         print(f"Warning: {args.version} is not newer than installed {installed}; "
               "Windows cannot update to it")
@@ -749,6 +805,12 @@ def main():
         shutil.copyfile(ROOT / "packaging/dev/defaults.js", defaults)
     expected_hashes = {p.relative_to(payload).as_posix(): sha256(p)
                        for p in sorted(payload.rglob("*")) if p.is_file()}
+
+    build_origin = provenance.origin(
+        objdir, clean_digest, args.refreshed_build_id, expected_hashes,
+        [p.name for p in [*native_sources, msix_server]])
+    if args.current_update and build_origin != current_update_source(provenance):
+        raise ValueError("Packaged payload differs from the current development build. Run python fenn.py build.")
 
     from mozbuild.repackaging import msix
 
@@ -774,9 +836,7 @@ def main():
     runtime_names = record["files"]
     common = {"firefoxVersion": browser_version, "firefoxBuild": build_kind, "runtimeFramework": framework["PackageFullName"],
               "payloadSha256": expected_hashes}
-    common["browserBuildOrigin"] = provenance.origin(
-        objdir, clean_digest, args.refreshed_build_id, expected_hashes,
-        [p.name for p in [*native_sources, msix_server]])
+    common["browserBuildOrigin"] = build_origin
     common["packagingRevision"] = provenance.git(ROOT, "rev-parse", "HEAD") or "unknown"
 
     if args.loose:
@@ -810,6 +870,11 @@ def main():
         for directory in (payload, layout):
             shutil.rmtree(directory)
     latest = {"version": args.version, "firefoxBuild": build_kind, "package": str(output)}
+    if args.current_update:
+        if common["browserBuildOrigin"] != current_update_source(provenance):
+            raise ValueError("Packaged payload differs from the current development build. Run python fenn.py build.")
+        if version_key(args.version) <= version_key(registered_feed_version()):
+            raise ValueError("The registered development feed changed during packaging. Retry the update.")
     if args.publish:
         latest["feed"] = str(publish_feed(output, lane, args.version))
         print(f"Published to App Installer feed: {latest['feed']}")
