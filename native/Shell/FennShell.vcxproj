@@ -167,6 +167,9 @@
   <ItemGroup>
   </ItemGroup>
   <ItemGroup>
+    <ResourceCompile Include="..\WinUIPane\IconNotices.rc">
+      <AdditionalIncludeDirectories>$(ProjectDir)..\WinUIPane;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ResourceCompile>
     <ClCompile Include="ShellMain.cpp" />
     <ClCompile Include="..\WinUIPane\Pane.cpp" />
   </ItemGroup>
