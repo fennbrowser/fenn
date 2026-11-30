@@ -552,7 +552,11 @@ struct InlineTabGroups {
     std::function<bool(Controls::TabViewItem const&)> fixedWidth;
     // True when bringing this tab into view should scroll smoothly.
     std::function<bool(Controls::TabViewItem const&)> animateBring;
-    void NoteUserScroll() { userScrollEpoch = ++scrollEpoch; }
+    std::function<void()> userScrolled;
+    void NoteUserScroll() {
+        userScrollEpoch = ++scrollEpoch;
+        if (userScrolled) userScrolled();
+    }
     void LogScroller(Controls::ListViewBase const& list, Controls::ScrollViewer const& scroller,
                      Controls::Grid const& grid, double available) {
         static const bool enabled = GetEnvironmentVariableW(L"FENN_PANE_DIAGNOSTICS", nullptr, 0) != 0;
