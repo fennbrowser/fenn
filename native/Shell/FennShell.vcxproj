@@ -170,6 +170,7 @@
     <ResourceCompile Include="..\WinUIPane\IconNotices.rc">
       <AdditionalIncludeDirectories>$(ProjectDir)..\WinUIPane;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ResourceCompile>
+    <Manifest Include="FennShell.exe.manifest" />
     <ClCompile Include="ShellMain.cpp" />
     <ClCompile Include="..\WinUIPane\Pane.cpp" />
   </ItemGroup>
