@@ -1471,11 +1471,8 @@ struct NativeAddress {
         // transparent field; its hover and focused visuals paint over it.
         fieldBacking =
             Markup::XamlReader::Load(
-                LR"(<Border xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Background="{ThemeResource TextControlBackground}" IsHitTestVisible="False"/>)")
+                LR"(<Border xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Background="{ThemeResource TextControlBackground}" BorderBrush="{ThemeResource ControlElevationBorderBrush}" BorderThickness="1" IsHitTestVisible="False"/>)")
                 .as<Border>();
-        // Shown only on Home, where the field is a pill with no outline, like
-        // the Windows Settings search box (owner, 2026-11-21); the field's own
-        // border still shows focus and high contrast.
         fieldBacking.CornerRadius(CornerRadiusHelper::FromUniformRadius(kHomeFieldCorner));
         fieldBacking.Visibility(newTab.enabled ? Visibility::Visible : Visibility::Collapsed);
         Grid::SetColumnSpan(fieldBacking, 5);
