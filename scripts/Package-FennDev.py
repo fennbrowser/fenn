@@ -648,7 +648,10 @@ def write_latest(lane, entry):
         encoding="utf-8")
 
 
-def stage_adblock(payload, objdir, assets=None, trusted_root=None):
+def stage_adblock(payload, objdir, assets=None, trusted_root=None, *, current_update=False):
+    if current_update:
+        load_script("Stage-FennAdblock").stage(payload, assets=assets, trusted_root=trusted_root, production_only=True)
+        return
     if trusted_root and not assets:
         raise ValueError("An adblock trust override requires explicit assets")
     if objdir == RELEASE_OBJDIR:
@@ -711,6 +714,9 @@ def main():
     strict = args.current_update or args.check_update
     if strict and (lane is not DEV or args.adblock_assets or (args.current_update and not args.publish)):
         parser.error("current updates require standard signed development feed packaging")
+    if strict:
+        load_script("Stage-FennAdblock").resolve_asset_overrides(
+            args.adblock_assets, args.adblock_trusted_root, production_only=True)
     if args.payload_status:
         current, reason = payload_status(objdir / "dist", staged_pane_names(load_script("Stage-WinUIPane")))
         stamp = provenance.read(objdir / provenance.BUILD)
@@ -793,7 +799,7 @@ def main():
     payload = run / "payload"
     shutil.copytree(clean, payload)
     clean_digest = provenance.tree_digest(payload) if (objdir / provenance.BUILD).is_file() else None
-    stage_adblock(payload, objdir, args.adblock_assets, args.adblock_trusted_root)
+    stage_adblock(payload, objdir, args.adblock_assets, args.adblock_trusted_root, current_update=args.current_update)
     # This pinned Firefox ZIP manifest omits the MSIX-only background COM server.
     shutil.copyfile(msix_server, payload / msix_server.name)
     for source in native_sources:
