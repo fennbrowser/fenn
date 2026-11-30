@@ -18,3 +18,6 @@ as its own.
   License 2.0. See [LICENSE](LICENSE).
 - The Windows App SDK that the native code builds against is Microsoft's, under
   its own license terms.
+- The blocked camera, microphone, notification and location artwork comes from
+  Microsoft Fluent System Icons, copyright 2020 Microsoft Corporation. The MIT
+  license accompanies the paths in [FluentSystemIcons-LICENSE.txt](native/WinUIPane/FluentSystemIcons-LICENSE.txt).

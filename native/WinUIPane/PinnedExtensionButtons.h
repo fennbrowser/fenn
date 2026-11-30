@@ -1,4 +1,5 @@
 #pragma once
+#include "BlockedPermissionIcons.h"
 #include "JsonValidation.h"
 #include "OmnibarIcons.h"
 #include <winrt/Microsoft.UI.Xaml.Data.h>
@@ -23,7 +24,8 @@ struct PinnedExtensionButtons {
         winrt::Microsoft::UI::Xaml::Controls::TextBlock badge{nullptr};
         winrt::Microsoft::UI::Xaml::Controls::Border badgeBorder{nullptr};
         winrt::Microsoft::UI::Xaml::Media::SolidColorBrush background{nullptr}, foreground{nullptr};
-        winrt::hstring imageKey, iconKey;
+        winrt::hstring imageKey;
+        wchar_t const* vectorPath{};
         winrt::Microsoft::UI::Xaml::Media::SolidColorBrush iconColor{nullptr};
         winrt::Microsoft::UI::Xaml::Controls::FontIcon coloredIcon{nullptr};
         winrt::Microsoft::UI::Xaml::Controls::Grid nativeHost{nullptr};
@@ -130,7 +132,7 @@ struct PinnedExtensionButtons {
                 // and high contrast). State marks carry meaning without color.
                 row.nativeHost =
                     Markup::XamlReader::Load(
-                        LR"(<Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Width="20" Height="20" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"><Grid.Resources><ResourceDictionary><ResourceDictionary.ThemeDictionaries><ResourceDictionary x:Key="Default" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"><SolidColorBrush x:Key="NativeIconColor" Color="Transparent"/></ResourceDictionary><ResourceDictionary x:Key="HighContrast" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"><SolidColorBrush x:Key="NativeIconColor" Color="{ThemeResource SystemColorButtonTextColor}"/></ResourceDictionary></ResourceDictionary.ThemeDictionaries></ResourceDictionary></Grid.Resources><FontIcon FontFamily="{ThemeResource SymbolThemeFontFamily}" FontSize="16"/><PathIcon Width="16" Height="16" Data="M 0,14 L 14,0 16,2 2,16 Z"/><Ellipse Width="3" Height="3" Fill="{ThemeResource TextFillColorPrimaryBrush}" HorizontalAlignment="Center" VerticalAlignment="Bottom"/><ProgressRing Width="16" Height="16" MinWidth="0" MinHeight="0" IsActive="False"/><FontIcon FontFamily="{ThemeResource SymbolThemeFontFamily}" FontSize="16" Foreground="{ThemeResource NativeIconColor}"/><Ellipse Width="5" Height="5" Fill="{ThemeResource SystemFillColorCriticalBrush}" HorizontalAlignment="Right" VerticalAlignment="Top"/></Grid>)")
+                        LR"(<Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Width="20" Height="20" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"><Grid.Resources><ResourceDictionary><ResourceDictionary.ThemeDictionaries><ResourceDictionary x:Key="Default" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"><SolidColorBrush x:Key="NativeIconColor" Color="Transparent"/></ResourceDictionary><ResourceDictionary x:Key="HighContrast" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"><SolidColorBrush x:Key="NativeIconColor" Color="{ThemeResource SystemColorButtonTextColor}"/></ResourceDictionary></ResourceDictionary.ThemeDictionaries></ResourceDictionary></Grid.Resources><FontIcon FontFamily="{ThemeResource SymbolThemeFontFamily}" FontSize="16"/><PathIcon Width="16" Height="16" Data="M 0,15.25 L 15.25,0 16,0.75 0.75,16 Z"/><Ellipse Width="3" Height="3" Fill="{ThemeResource TextFillColorPrimaryBrush}" HorizontalAlignment="Center" VerticalAlignment="Bottom"/><ProgressRing Width="16" Height="16" MinWidth="0" MinHeight="0" IsActive="False"/><FontIcon FontFamily="{ThemeResource SymbolThemeFontFamily}" FontSize="16" Foreground="{ThemeResource NativeIconColor}"/><Ellipse Width="5" Height="5" Fill="{ThemeResource SystemFillColorCriticalBrush}" HorizontalAlignment="Right" VerticalAlignment="Top"/></Grid>)")
                         .as<Grid>();
                 row.nativeIcon = row.nativeHost.Children().GetAt(0).as<FontIcon>();
                 row.blocked = row.nativeHost.Children().GetAt(1).as<PathIcon>();
@@ -216,9 +218,10 @@ struct PinnedExtensionButtons {
                 row.nativeIcon.Glyph(OmnibarIcons::Glyph(item.icon));
                 row.coloredIcon.Glyph(OmnibarIcons::Glyph(item.icon));
             }
-            const auto path = builtin ? OmnibarIcons::Path(item.icon) : nullptr;
-            if (row.iconKey != item.icon) {
-                row.iconKey = item.icon;
+            const auto blockedPath = item.iconState == L"blocked" ? OmnibarIcons::BlockedPath(item.icon) : nullptr;
+            const auto path = blockedPath ? blockedPath : OmnibarIcons::Path(item.icon);
+            if (row.vectorPath != path) {
+                row.vectorPath = path;
                 if (path) {
                     auto xaml =
                         winrt::hstring(
@@ -250,8 +253,8 @@ struct PinnedExtensionButtons {
                                                                           : Visibility::Collapsed);
             row.coloredIcon.Visibility(item.iconColored && !path && item.iconState != L"busy" ? Visibility::Visible
                                                                                               : Visibility::Collapsed);
-            row.blocked.Visibility(builtin && item.iconState == L"blocked" ? Visibility::Visible
-                                                                           : Visibility::Collapsed);
+            row.blocked.Visibility(builtin && !blockedPath && item.iconState == L"blocked" ? Visibility::Visible
+                                                                                           : Visibility::Collapsed);
             row.recording.Visibility(builtin && item.iconState == L"recording" ? Visibility::Visible
                                                                                : Visibility::Collapsed);
             row.active.Visibility(builtin && item.iconState == L"active" ? Visibility::Visible : Visibility::Collapsed);
