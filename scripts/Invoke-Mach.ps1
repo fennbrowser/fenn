@@ -10,6 +10,11 @@ $paired = Test-Path -LiteralPath (Join-Path $root '.cache/wsl-build.json')
 $backend = $env:FENN_FIREFOX_BACKEND
 if ($backend -and $backend -notin 'windows','wsl') { throw "Unknown Firefox backend: $backend" }
 $development = !$env:FENN_MOZCONFIG -or $env:FENN_MOZCONFIG -eq 'mozconfig'
+if ($env:FENN_MOZCONFIG -eq 'mozconfig.release' -and $MachArguments.Count -and
+    $MachArguments[0] -in 'build','configure','package' -and
+    (Test-Path -LiteralPath (Join-Path $root 'build/firefox-release/fenn-wsl-release'))) {
+    throw 'This release payload was built in WSL. Use the release worker to build and package Firefox.'
+}
 if ($development -and $MachArguments.Count -and $MachArguments[0] -in 'build','configure','package') {
     if ($backend -eq 'wsl' -or ($paired -and $backend -ne 'windows')) {
         if (!$paired) { throw 'Configure .cache/wsl-build.json before selecting WSL.' }
