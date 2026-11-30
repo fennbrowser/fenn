@@ -103,7 +103,9 @@ class DevPackageTests(unittest.TestCase):
             origin = unittest.mock.Mock(BUILD="stamp")
             origin.read.return_value = stamp
             staging = types.SimpleNamespace(production_sources=lambda: [])
-            mock("load_script", side_effect={"BuildProvenance": origin, "Stage-WinUIPane": staging}.__getitem__)
+            mock("load_script", side_effect={"BuildProvenance": origin, "Stage-WinUIPane": staging,
+                                             "Stage-FennAdblock": load("Stage-FennAdblock")}.__getitem__)
+            stack.enter_context(patch.dict(os.environ, FENN_ADBLOCK_ASSETS="", FENN_ADBLOCK_TRUSTED_ROOT=""))
             mock("current_update_source")
             cert = mock("signing_certificate", return_value={"Trusted": True})
             mock("installed_framework")
@@ -129,6 +131,23 @@ class DevPackageTests(unittest.TestCase):
                 package.main()
             mkdir.assert_not_called()
             publish.assert_not_called()
+
+    def test_signed_update_rejects_inherited_adblock_overrides(self):
+        for assets, root in (("test-assets", ""), ("", "test-root"), ("test-assets", "test-root")):
+            with self.subTest(assets=assets, root=root), patch.dict(
+                    os.environ, FENN_ADBLOCK_ASSETS=assets, FENN_ADBLOCK_TRUSTED_ROOT=root), ExitStack() as stack:
+                certificate = stack.enter_context(patch.object(package, "signing_certificate"))
+                sign = stack.enter_context(patch.object(package, "sign_package"))
+                publish = stack.enter_context(patch.object(package, "publish_feed"))
+                for flags in (["--check-update"], ["--current-update", "--publish"]):
+                    with patch.object(sys, "argv", ["packager", *flags]), self.assertRaisesRegex(ValueError, "production adblock"):
+                        package.main()
+                # Exercise the final payload staging boundary independently of preflight.
+                with self.assertRaisesRegex(ValueError, "production adblock"):
+                    package.stage_adblock(Path("payload"), package.DEV_OBJDIR, current_update=True)
+                certificate.assert_not_called()
+                sign.assert_not_called()
+                publish.assert_not_called()
 
     def test_version_bounds_and_upgrade_format(self):
         self.assertEqual(package.version_string("0.1.0.0"), "0.1.0.0")
