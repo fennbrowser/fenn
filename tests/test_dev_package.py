@@ -927,6 +927,136 @@ class BuildOriginTests(unittest.TestCase):
             self.assertTrue(provenance.read(obj / provenance.CLEAN)["frontendRefreshRequired"])
             self.assertEqual(origin("clean")["fennRevision"], "unknown")
 
+    def test_native_ui_refresh_only_when_the_firefox_build_is_untouched(self):
+        provenance = load("BuildProvenance")
+        with tempfile.TemporaryDirectory() as temp, ExitStack() as stack:
+            obj = Path(temp)
+            (obj / "dist/bin").mkdir(parents=True)
+            pane, server = obj / "FennPane.dll", obj / "dist/bin/msixcomserver.dll"
+            (obj / "dist/bin/fenn.exe").write_bytes(b"firefox")
+            pane.write_bytes(b"pane 1")
+            server.write_bytes(b"server")
+            old = {"fennRevision": "a" * 40, "firefoxBase": "b" * 40, "firefoxTree": "c" * 40, "fennDirty": False}
+            sha = provenance.file_sha256
+            hashes = {pane.name: sha(pane), server.name: sha(server)}
+            token = uuid4().hex
+            provenance.write(obj / provenance.BUILD, {"id": token, "source": old, "native": hashes,
+                                                      "raw": provenance.raw_digest(obj, hashes)})
+            state = {"source": old, "diff": "native/Shell/Main.cpp\ndocs/x.md", "tree": True}
+            stack.enter_context(patch.object(provenance, "source", side_effect=lambda _: state["source"]))
+            stack.enter_context(patch.object(provenance, "matches_tree", side_effect=lambda *_: state["tree"]))
+            git_calls = []
+            stack.enter_context(patch.object(provenance, "git", side_effect=lambda *a: git_calls.append(a) or state["diff"]))
+
+            def status():
+                return provenance.native_state(obj, [pane], [server], Path(temp))[0]
+
+            self.assertEqual(status(), "current")
+            # Rebuilt outputs on an unchanged HEAD are stale too.
+            pane.write_bytes(b"pane drift")
+            self.assertEqual(status(), "stale")
+            pane.write_bytes(b"pane 1")
+            # A full build made from a dirty checkout is never refreshed, even once the checkout is clean.
+            clean_stamp = provenance.read(obj / provenance.BUILD)
+            provenance.write(obj / provenance.BUILD, {**clean_stamp, "source": {**old, "fennDirty": True}})
+            state["source"] = {**old, "fennRevision": "d" * 40}
+            self.assertEqual(status(), "unusable")
+            provenance.write(obj / provenance.BUILD, clean_stamp)
+            new = {**old, "fennRevision": "d" * 40}
+            state["source"] = new
+            self.assertEqual(status(), "stale")
+            for diff in ("native/Shell/Main.cpp\nscripts/Build-FennDev.ps1", "patches/0001-fenn-winui-pane.patch", None):
+                state["diff"] = diff
+                self.assertEqual(status(), "unusable", diff)
+            state["diff"] = "native/WinUIPane/A.cpp\ndocs/x.md\ntests/t.py"
+            status()
+            # A rename out of a protected path must report its source, so renames are not collapsed.
+            self.assertIn("--no-renames", git_calls[-1])
+            for changed in ({"fennDirty": True}, {"firefoxTree": "e" * 40}, {"fennRevision": "unknown"}):
+                state["source"] = {**new, **changed}
+                self.assertEqual(status(), "unusable", changed)
+            state["source"] = new
+            state["tree"] = False
+            self.assertEqual(status(), "unusable")
+            state["tree"] = True
+            (obj / "dist/bin/fenn.exe").write_bytes(b"firefox changed")
+            self.assertEqual(status(), "unusable")
+            (obj / "dist/bin/fenn.exe").write_bytes(b"firefox")
+            server.write_bytes(b"other server")
+            self.assertEqual(status(), "unusable")
+            server.write_bytes(b"server")
+
+            # A rebuild is recorded only if the checkout did not move while it ran.
+            pane.write_bytes(b"pane 2")
+            ticket = obj / "ticket.json"
+            provenance.write(ticket, {"source": old})
+            with self.assertRaisesRegex(SystemExit, "changed during"):
+                provenance.native_restamp(obj, ticket, [pane], [server], Path(temp))
+            provenance.write(ticket, {"source": new})
+            provenance.native_restamp(obj, ticket, [pane], [server], Path(temp))
+            recorded = provenance.read(obj / provenance.BUILD)
+            self.assertEqual((recorded["id"], recorded["source"], recorded["native"]), (token, new, {
+                pane.name: sha(pane), server.name: sha(server)}))
+            self.assertEqual(status(), "current")
+            self.assertEqual(provenance.refresh_token(obj, Path(temp)), token)
+            # Only rebuilt outputs are re-hashed; the validated raw digest and fixed hashes are kept.
+            self.assertEqual((recorded["raw"], recorded["native"][server.name]),
+                             (provenance.raw_digest(obj, hashes), hashes[server.name]))
+            # Firefox-built outputs changing after validation must not be re-hashed into the record.
+            pane.write_bytes(b"pane 3")
+            provenance.write(ticket, {"source": new})
+            validate = provenance.native_state
+
+            def validate_then_change(*args):
+                result = validate(*args)
+                server.write_bytes(b"server swapped after validation")
+                (obj / "dist/bin/fenn.exe").write_bytes(b"firefox swapped after validation")
+                return result
+
+            with patch.object(provenance, "native_state", side_effect=validate_then_change):
+                provenance.native_restamp(obj, ticket, [pane], [server], Path(temp))
+            after = provenance.read(obj / provenance.BUILD)
+            self.assertEqual((after["raw"], after["native"][server.name], after["native"][pane.name]),
+                             (recorded["raw"], hashes[server.name], sha(pane)))
+            self.assertEqual(status(), "unusable")
+
+    def test_native_rebuild_scripts_invalidate_the_shellcore_archive_before_any_link(self):
+        # Text contract: the PowerShell cannot run here. Cargo reuses a hard-linked archive in deps/
+        # (an in-place edit changes both names), so deleting the public library is not enough, and
+        # the pane, shell and engine link all link the same library.
+        def read(path):
+            return (ROOT / path).read_text(encoding="utf-8")
+
+        environment = read("scripts/Enter-DevEnvironment.ps1")
+        helper = environment[environment.index("function Clear-ShellCoreBuild"):]
+        self.assertIn("& $cargo clean --offline --locked --package fenn-shell-core --release --target x86_64-pc-windows-msvc", helper)
+        self.assertIn("$cargo = if ($env:CargoExe) { $env:CargoExe } else { 'cargo' }", helper)
+        self.assertIn("$env:CARGO_TARGET_DIR = $coreTarget", helper)
+        self.assertIn("$env:CARGO_BUILD_BUILD_DIR = $coreTarget", helper)
+        self.assertNotIn("CARGO_BUILD_BUILD_DIR = $null", helper)
+        self.assertIn("if ($LASTEXITCODE) { throw", helper)
+        self.assertIn("Remove-Item -LiteralPath $coreLib -Force }", helper)
+        self.assertIn('throw "Could not remove the stale ShellCore library', helper)
+        self.assertNotIn("SilentlyContinue", helper)
+        for path, first_build in (("scripts/Build-WinUIPane.ps1", "FennPane.vcxproj"),
+                                  ("scripts/Build-FennShellMilestone.ps1", "FennShell.vcxproj")):
+            script = read(path)
+            self.assertIn("if ($Rebuild) { Clear-ShellCoreBuild }", script, path)
+            self.assertLess(script.index("Clear-ShellCoreBuild"), script.index(first_build), path)
+            self.assertIn("$target", script[script.index(first_build):][:300], path)
+        # Package-Fenn rebuilds the pane first and stages only after the last link; inherited
+        # test switches are cleared for every step.
+        package_script = read("scripts/Package-Fenn.ps1")
+        steps = package_script.index("Build-WinUIPane.ps1', '-Rebuild'")
+        self.assertLess(steps, package_script.index("Build-FennShellMilestone.ps1', '-Rebuild', '-Stage'"))
+        # The cleaned target, triple and profile are the ones the projects build and link.
+        for path in ("native/Shell/FennShell.vcxproj", "native/WinUIPane/FennPane.vcxproj"):
+            project = read(path)
+            for fragment in ("build" + chr(92) + "shell-core" + chr(92), "x86_64-pc-windows-msvc", "--release"):
+                self.assertIn(fragment, project, path)
+        self.assertIn("fenn_shell_core.lib", read("native/Shell/FennShell.vcxproj"))
+        self.assertIn('name = "fenn-shell-core"', read("native/ShellCore/Cargo.toml"))
+
     def test_build_patch_and_package_recipe_must_match_the_actual_firefox_tree(self):
         provenance = load("BuildProvenance")
         with tempfile.TemporaryDirectory() as temp:

@@ -28,3 +28,31 @@ if (Test-Path -LiteralPath 'C:\mozilla-build') {
     $env:MOZILLABUILD = 'C:\mozilla-build\'
 }
 Write-Host "Project caches configured on E: for $projectRoot"
+
+function Clear-ShellCoreBuild {
+    # FennPane and FennShell (and, through it, FennEngineLink) all link build/shell-core's static
+    # library, and each project reruns cargo only when that library is older than the Rust sources.
+    # Cargo also reuses a hard-linked archive in deps/, so deleting the public name is not enough.
+    # Clean the package for the project's own target directory, triple and profile, and fail if that or
+    # the removal fails: call this before the first link. The Cargo build directory (an inherited
+    # variable or a build.build-dir config entry) is pinned to that same directory, which is Cargo's
+    # default layout, for the clean and for the rest of this script's process, so the projects' own
+    # cargo steps reuse nothing outside it. The build scripts run as their own processes.
+    $coreTarget = Join-Path $projectRoot 'build/shell-core'
+    $cargo = if ($env:CargoExe) { $env:CargoExe } else { 'cargo' }
+    $saved = @{}
+    $env:CARGO_BUILD_BUILD_DIR = $coreTarget
+    foreach ($name in 'CARGO_TARGET_DIR') { $saved[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }
+    try {
+        $env:CARGO_TARGET_DIR = $coreTarget
+        Push-Location -LiteralPath (Join-Path $projectRoot 'native/ShellCore')
+        try { & $cargo clean --offline --locked --package fenn-shell-core --release --target x86_64-pc-windows-msvc }
+        finally { Pop-Location }
+        if ($LASTEXITCODE) { throw "Cleaning the ShellCore Rust build failed: $LASTEXITCODE" }
+    } finally {
+        foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process') }
+    }
+    $coreLib = Join-Path $coreTarget 'x86_64-pc-windows-msvc/release/fenn_shell_core.lib'
+    if (Test-Path -LiteralPath $coreLib) { Remove-Item -LiteralPath $coreLib -Force }
+    if (Test-Path -LiteralPath $coreLib) { throw "Could not remove the stale ShellCore library: $coreLib" }
+}
