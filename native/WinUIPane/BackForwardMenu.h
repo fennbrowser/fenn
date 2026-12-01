@@ -187,7 +187,7 @@ struct NativeBackForwardMenu {
                 };
                 flyout.Hide();
             };
-            MenuFlyoutItemBase base{nullptr};
+            MenuFlyoutItem base{nullptr};
             if (entry.checkable) {
                 ToggleMenuFlyoutItem item;
                 item.Text(Model::Label(entry));
@@ -221,21 +221,19 @@ struct NativeBackForwardMenu {
             controls.insert_or_assign(id, base);
             // Reserve the stock icon column with a theme-aware default. Once
             // decoded, retain the ImageIcon and update its source in place.
-            if (!entry.checked) {
-                PageIcon icon;
-                icon.item = base.as<MenuFlyoutItem>();
-                icon.image.Width(16);
-                icon.image.Height(16);
-                icon.fallback.FontSize(16);
-                icon.fallback.Glyph(L"\xE774");
-                Automation::AutomationProperties::SetAccessibilityView(icon.image,
-                                                                       Automation::Peers::AccessibilityView::Raw);
-                Automation::AutomationProperties::SetAccessibilityView(icon.fallback,
-                                                                       Automation::Peers::AccessibilityView::Raw);
-                icon.item.Icon(icon.fallback);
-                SetImage(icon, entry);
-                icons.insert_or_assign(id, icon);
-            }
+            PageIcon icon;
+            icon.item = base;
+            icon.image.Width(16);
+            icon.image.Height(16);
+            icon.fallback.FontSize(16);
+            icon.fallback.Glyph(L"\xE774");
+            Automation::AutomationProperties::SetAccessibilityView(icon.image,
+                                                                   Automation::Peers::AccessibilityView::Raw);
+            Automation::AutomationProperties::SetAccessibilityView(icon.fallback,
+                                                                   Automation::Peers::AccessibilityView::Raw);
+            icon.item.Icon(icon.fallback);
+            SetImage(icon, entry);
+            icons.insert_or_assign(id, icon);
             Automation::AutomationProperties::SetHelpText(base, Model::Tooltip(entry));
             // Stock Click runs first. Delayed cross-popup exits can clear its
             // pressed state even with capture; recover only a captured left
