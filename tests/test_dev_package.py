@@ -1,5 +1,6 @@
 """Development packaging failure paths; no browser build or Windows install needed."""
 import argparse
+import dataclasses
 import hashlib
 import importlib.util
 import json
@@ -149,6 +150,108 @@ class DevPackageTests(unittest.TestCase):
                 package.main()
             mkdir.assert_not_called()
             publish.assert_not_called()
+
+    def test_current_update_signs_then_publishes_the_validated_package(self):
+        for feed_moves in (False, True):
+            with self.subTest(feed_moves=feed_moves), tempfile.TemporaryDirectory() as temp, ExitStack() as stack:
+                root = Path(temp)
+                clean = root / "dist" / package.APP_NAME
+                clean.mkdir(parents=True)
+                (clean / "omni.ja").touch()
+                (clean / "application.ini").write_text("[App]\nVersion=161.0\n")
+                server = root / "dist/bin/msixcomserver.dll"
+                server.parent.mkdir()
+                server.touch()
+                (clean / f"{package.APP_NAME}.exe").touch()
+                for name in ("makeappx", "mt", "makepri", "signtool"):
+                    (root / f"{name}.exe").touch()
+                feed_dir = root / "feed"
+                lane = dataclasses.replace(package.DEV, runs_dir=root / "runs")
+                events = []
+
+                def mock(name, **kwargs):
+                    return stack.enter_context(patch.object(package, name, **kwargs))
+
+                def pack(args, **_):
+                    built = Path(args[args.index("/p") + 1])
+                    events.append(("pack", built, None))
+                    built.write_bytes(b"msix")
+
+                def layout(staged, target):
+                    target.mkdir()
+                    (target / "AppxManifest.xml").write_text("<Package/>")
+
+                source = {"fennDirty": False, "fennRevision": "abcd", "firefoxTree": "tree"}
+                origin = unittest.mock.Mock(BUILD="stamp")
+                origin.origin.return_value = source
+                origin.git.return_value = "abcd"
+                modules = {"BuildProvenance": origin, "Stage-FennAdblock": load("Stage-FennAdblock"),
+                           "Stage-WinUIPane": types.SimpleNamespace(production_sources=lambda: [])}
+                msix = types.ModuleType("mozbuild.repackaging.msix")
+                stack.enter_context(patch.dict(sys.modules, {
+                    "mozbuild": types.ModuleType("mozbuild"),
+                    "mozbuild.repackaging": types.SimpleNamespace(msix=msix),
+                    "mozbuild.repackaging.msix": msix}))
+                stack.enter_context(patch.object(sys, "argv", [
+                    "packager", "--current-update", "--publish", "--sdk-bin", temp]))
+                stack.enter_context(patch.dict(os.environ, FENN_ADBLOCK_ASSETS="", FENN_ADBLOCK_TRUSTED_ROOT=""))
+                stack.enter_context(patch.object(package.subprocess, "run", side_effect=pack))
+                mock("DEV", new=lane)
+                mock("DEV_OBJDIR", new=root)
+                mock("load_script", side_effect=modules.__getitem__)
+                mock("current_update_source", return_value=source)
+                mock("signing_certificate", return_value={"Trusted": True, "Thumbprint": "AB"})
+                mock("runtime_min_version", return_value="2.0.0.0")
+                mock("installed_framework", return_value={"PackageFullName": "framework"})
+                mock("framework_record", return_value={"files": []})
+                mock("installed_version", return_value="161.0.3.0")
+                mock("registered_feed_version",
+                     side_effect=["161.0.4.0", "161.0.5.0" if feed_moves else "161.0.4.0"])
+                mock("built_versions", return_value=[])
+                adblock = mock("stage_adblock")
+                for name in ("check_exe_manifest", "stage_upstream_layout", "customize_manifest",
+                             "reindex_package_pri"):
+                    mock(name)
+                mock("take_layout", side_effect=layout)
+                def sign_package(signtool, built, thumbprint):
+                    # Mark the bytes, so later steps must see this very file after signing.
+                    events.append(("sign", built, built.read_bytes()))
+                    built.write_bytes(built.read_bytes() + b"+signed")
+
+                def validate_package(built, *_):
+                    events.append(("validate", built, built.read_bytes()))
+                    return {}
+
+                def publish_feed(built, *args):
+                    events.append(("publish", built, built.read_bytes()))
+                    return real_publish(built, *args, feed_dir=feed_dir)
+
+                real_publish = package.publish_feed
+                sign = mock("sign_package", side_effect=sign_package)
+                mock("validate_package", side_effect=validate_package)
+                publish = mock("publish_feed", side_effect=publish_feed)
+
+                if feed_moves:
+                    with self.assertRaisesRegex(ValueError, "feed changed during packaging"):
+                        package.main()
+                    publish.assert_not_called()
+                    self.assertFalse((lane.runs_dir / "latest.json").exists())
+                    continue
+                package.main()
+
+                built = sign.call_args.args[1]
+                self.assertEqual(built.name, "Fenn.Dev_161.0.5.0_x64.msix")
+                self.assertEqual(sign.call_args.args[2], "AB")
+                self.assertEqual(events, [("pack", built, None), ("sign", built, b"msix"),
+                                          ("validate", built, b"msix+signed"), ("publish", built, b"msix+signed")])
+                self.assertTrue(adblock.call_args.kwargs["current_update"])
+                feed = ET.parse(feed_dir / "Fenn.Dev.appinstaller").getroot()
+                main_package = feed.find(f"{{{package.APPINSTALLER_NS}}}MainPackage")
+                self.assertEqual(main_package.get("Version"), "161.0.5.0")
+                self.assertEqual(Path(unquote(main_package.get("Uri").removeprefix("file:///"))).name, built.name)
+                self.assertEqual((feed_dir / built.name).read_bytes(), b"msix+signed")
+                latest = json.loads((lane.runs_dir / "latest.json").read_text(encoding="utf-8"))
+                self.assertEqual((latest["version"], Path(latest["feed"]).name), ("161.0.5.0", "Fenn.Dev.appinstaller"))
 
     def test_signed_update_rejects_inherited_adblock_overrides(self):
         for assets, root in (("test-assets", ""), ("", "test-root"), ("test-assets", "test-root")):
