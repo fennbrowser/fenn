@@ -73,23 +73,23 @@ struct NativeAddress {
         else
             field.ClearValue(Microsoft::UI::Xaml::Controls::Control::CornerRadiusProperty());
         // The pill's round ends need the controls inside it further in. Their
-        // margins count towards the text's reserved inset, so move it too.
+        // margins count towards the text's reserved inset when the controls are
+        // shown, so recompute the inset from them rather than adjusting it: while
+        // the controls are hidden it holds no margin to subtract.
         const float end = home ? kHomeEndInset : 0;
-        auto padding = field.Padding();
         if (omnibarLeft.panel) {
             auto margin = omnibarLeft.panel.Margin();
-            padding.Left += 4 + end - float(margin.Left);
             margin.Left = 4 + end;
             omnibarLeft.panel.Margin(margin);
         }
         if (trailingActions) {
             auto margin = trailingActions.Margin();
-            padding.Right += end - float(margin.Right);
             margin.Right = end;
             trailingActions.Margin(margin);
         }
+        auto padding = field.Padding();
         field.Padding({padding.Left, inset, padding.Right, inset});
-        formattedValue.Refresh(field, EditorOwned() || composing);
+        ReserveEmbeddedControls();
     }
     void SetNewTabCorners(bool enabled) {
         SetHomeFieldSize(enabled);
@@ -340,6 +340,39 @@ struct NativeAddress {
                                     winrt::Microsoft::UI::Xaml::UIElement(pageActions.button)}) {
             element.Opacity(reveal ? 1.0 : 0.0);
         }
+        if (embeddedRevealed != reveal) {
+            embeddedRevealed = reveal;
+            ReserveEmbeddedControls();
+        }
+    }
+    // The text inset covers only controls that are on screen. While the hover
+    // buttons are hidden their space goes to the address, so a long URL runs to
+    // the field's edge instead of stopping short of invisible buttons.
+    bool embeddedRevealed{true};
+    void ReserveEmbeddedControls() {
+        if (!field || !omnibarLeft.panel) return;
+        using namespace winrt::Microsoft::UI::Xaml;
+        auto width = [](FrameworkElement const& element) {
+            return element.Visibility() == Visibility::Visible
+                       ? element.ActualWidth() + element.Margin().Left + element.Margin().Right
+                       : 0.0;
+        };
+        // A panel holding an always-visible extension keeps its whole width so
+        // the text never runs under that button.
+        auto hoverWidth = [&](FrameworkElement const& element, bool pinnedAlways) {
+            return embeddedRevealed || pinnedAlways ? width(element) : 0.0;
+        };
+        const bool modeShown = mode.button.Visibility() == Visibility::Visible;
+        // The search selector sits in the column after the left group, so a hidden
+        // left group still offsets it; the text must clear the selector.
+        const double left =
+            modeShown ? width(omnibarLeft.panel) : hoverWidth(omnibarLeft.panel, omnibarLeft.HasAlwaysVisible());
+        const double exit = hoverWidth(mode.exit, false);
+        const double trailing = hoverWidth(trailingActions, omnibarRight.HasAlwaysVisible());
+        const float textGap = modeShown ? 2.0f : 8.0f;
+        field.Padding(
+            {float(textGap + left + width(mode.button)), fieldInsetY, float(8 + exit + trailing), fieldInsetY});
+        formattedValue.Refresh(field, EditorOwned() || composing);
     }
     std::shared_ptr<int> lifetime = std::make_shared<int>(0);
     ~NativeAddress() {
@@ -1542,16 +1575,7 @@ struct NativeAddress {
         mode.symbolHost = modeIcon;
         modeContent.Children().InsertAt(1, modeIcon);
         auto reserveControls = [this, alive = std::weak_ptr<int>(lifetime)](auto const&, auto const&) {
-            if (alive.expired()) return;
-            auto width = [](FrameworkElement const& element) {
-                return element.Visibility() == Visibility::Visible
-                           ? element.ActualWidth() + element.Margin().Left + element.Margin().Right
-                           : 0.0;
-            };
-            const float textGap = mode.button.Visibility() == Visibility::Visible ? 2.0f : 8.0f;
-            field.Padding({float(textGap + width(omnibarLeft.panel) + width(mode.button)), fieldInsetY,
-                           float(8 + width(mode.exit) + width(trailingActions)), fieldInsetY});
-            formattedValue.Refresh(field, EditorOwned() || composing);
+            if (!alive.expired()) ReserveEmbeddedControls();
         };
         for (auto element : {omnibarLeft.panel.as<FrameworkElement>(), mode.button.as<FrameworkElement>(),
                              mode.exit.as<FrameworkElement>(), trailingActions.as<FrameworkElement>()}) {
@@ -1812,6 +1836,7 @@ struct NativeAddress {
             resultMenu.Reset();
             omnibarLeft.Apply({}, false);
             omnibarRight.Apply({}, false);
+            ReserveEmbeddedControls();
             pageActions.Apply({}, false);
             if (popup) popup.IsOpen(false);
             mode.Disable();
@@ -2178,6 +2203,9 @@ struct NativeAddress {
             navigation->customization.Apply(customizationState, navigationToolbar);
             omnibarLeft.Apply(omnibarLeftState, navigationToolbar);
             omnibarRight.Apply(omnibarRightState, navigationToolbar);
+            // A row turning always-visible changes what the inset must cover
+            // while the pointer and focus stay outside the field.
+            ReserveEmbeddedControls();
             pageActions.Apply(pageActionsState, navigationToolbar && !navigation->customization.editing);
             auto bookmarkSource = omnibarRight.rows.find(bookmarkPanelState.GetNamedString(L"source", L""));
             bookmarkPanel.Apply(

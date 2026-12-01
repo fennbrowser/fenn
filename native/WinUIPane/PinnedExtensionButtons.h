@@ -53,6 +53,13 @@ struct PinnedExtensionButtons {
         panel.Opacity(1);
         for (auto const& [id, row] : rows) row.button.Opacity(reveal || row.alwaysVisible ? 1.0 : 0.0);
     }
+    // Hover-only rows vanish by opacity, so the panel keeps its layout width.
+    // A panel with no always-visible row has nothing on screen while hidden.
+    bool HasAlwaysVisible() const {
+        for (auto const& [id, row] : rows)
+            if (row.alwaysVisible) return true;
+        return false;
+    }
     static std::vector<State> Read(JObject const& snapshot, wchar_t const* key = L"pinned") {
         std::vector<State> result;
         if (!snapshot.HasKey(L"navigation")) return result;
