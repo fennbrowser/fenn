@@ -1,6 +1,7 @@
 #pragma once
 #include "JsonValidation.h"
-#include "OmnibarIcons.h"
+#include <optional>
+#include <string_view>
 #include "shell_core.h"
 
 // WinUI objects and screen placement only. ShellCore owns opening/action
@@ -183,6 +184,198 @@ struct NativePageContextMenu {
             if (row.HasKey(L"children")) Forget(row.GetNamedArray(L"children"));
         }
     }
+    // Firefox supplies navigation roles and stable built-in command IDs. Dynamic items
+    // (extension commands, devices, containers, spelling alternatives) keep their own artwork.
+    static winrt::hstring MenuGlyph(Object const& row) {
+        auto role = row.GetNamedString(L"glyph");
+        if (role == L"back") return L"\xE72B";
+        if (role == L"forward") return L"\xE72A";
+        if (role == L"reload") return L"\xE72C";
+        if (role == L"stop") return L"\xE711";
+        if (role == L"bookmark") return L"\xE734";
+        struct Entry {
+            std::wstring_view command;
+            wchar_t const* glyph;
+        };
+        static constexpr Entry entries[] = {
+            // Refresh
+            {L"context-reloadimage", L"\xE72C"},
+            {L"context-reloadframe", L"\xE72C"},
+            // FavoriteStar
+            {L"context-bookmarklink", L"\xE734"},
+            {L"context-bookmarkframe", L"\xE734"},
+            {L"context-bookmarkpage", L"\xE734"},
+            // SaveAs
+            {L"context-savepage", L"\xE792"},
+            {L"context-savelink", L"\xE792"},
+            {L"context-saveimage", L"\xE792"},
+            {L"context-savevideo", L"\xE792"},
+            {L"context-saveaudio", L"\xE792"},
+            {L"context-saveframe", L"\xE792"},
+            {L"context-video-saveimage", L"\xE792"},
+            {L"context-pdfjs-save-page", L"\xE792"},
+            // SelectAll
+            {L"context-selectall", L"\xE8B3"},
+            {L"context-pdfjs-select-all", L"\xE8B3"},
+            // WindowSnipping
+            {L"context-take-screenshot", L"\xF7ED"},
+            // BackToWindow
+            {L"context-use-mini-window", L"\xE73F"},
+            {L"context-leave-dom-fullscreen", L"\xE73F"},
+            {L"context-video-pictureinpicture", L"\xE73F"},
+            // ChatBubbles
+            {L"context-ask-chat", L"\xE8F2"},
+            {L"context-create-aitab", L"\xE8F2"},
+            // Code
+            {L"context-viewsource", L"\xE943"},
+            {L"context-viewframesource", L"\xE943"},
+            {L"context-viewpartialsource-selection", L"\xE943"},
+            // DeveloperTools
+            {L"context-inspect", L"\xEC7A"},
+            // EaseOfAccess
+            {L"context-inspect-a11y", L"\xE776"},
+            // CellPhone
+            {L"context-sendpagetodevice", L"\xE8EA"},
+            {L"context-sendlinktodevice", L"\xE8EA"},
+            // Link
+            {L"context-openlinkincurrent", L"\xE71B"},
+            // OpenInNewWindow
+            {L"context-openlinkintab", L"\xE8A7"},
+            {L"context-openlinkincontainertab", L"\xE8A7"},
+            {L"context-openlinkinusercontext-menu", L"\xE8A7"},
+            {L"context-openframeintab", L"\xE8A7"},
+            {L"context-viewimage", L"\xE8A7"},
+            {L"context-viewvideo", L"\xE8A7"},
+            // TwoPage
+            {L"context-openlinkinsplitview", L"\xE89A"},
+            // NewWindow
+            {L"context-openlink", L"\xE78B"},
+            {L"context-openframe", L"\xE78B"},
+            {L"context-openlinksmartwindow", L"\xE78B"},
+            // Lock
+            {L"context-openlinkprivate", L"\xE72E"},
+            // Preview
+            {L"context-previewlink", L"\xE8FF"},
+            // Copy
+            {L"context-copy", L"\xE8C8"},
+            {L"context-copyemail", L"\xE8C8"},
+            {L"context-copyphone", L"\xE8C8"},
+            {L"context-copylink", L"\xE8C8"},
+            {L"context-stripOnShareLink", L"\xE8C8"},
+            {L"context-copyimage", L"\xE8C8"},
+            {L"context-copyimage-contents", L"\xE8C8"},
+            {L"context-copyvideourl", L"\xE8C8"},
+            {L"context-copyaudiourl", L"\xE8C8"},
+            {L"context-copy-link-to-highlight", L"\xE8C8"},
+            {L"context-copy-clean-link-to-highlight", L"\xE8C8"},
+            {L"context-pdfjs-copy", L"\xE8C8"},
+            {L"context-pdfjs-copy-page", L"\xE8C8"},
+            // Cut
+            {L"context-cut", L"\xE8C6"},
+            {L"context-pdfjs-cut", L"\xE8C6"},
+            {L"context-pdfjs-cut-page", L"\xE8C6"},
+            // Paste
+            {L"context-paste", L"\xE77F"},
+            {L"context-paste-no-formatting", L"\xE77F"},
+            {L"context-pdfjs-paste", L"\xE77F"},
+            // Delete
+            {L"context-delete", L"\xE74D"},
+            {L"context-pdfjs-delete", L"\xE74D"},
+            {L"context-pdfjs-delete-page", L"\xE74D"},
+            {L"context-remove-highlight", L"\xE74D"},
+            // Undo
+            {L"context-undo", L"\xE7A7"},
+            {L"context-pdfjs-undo", L"\xE7A7"},
+            {L"spell-undo-add-to-dictionary", L"\xE7A7"},
+            // Redo
+            {L"context-redo", L"\xE7A6"},
+            {L"context-pdfjs-redo", L"\xE7A6"},
+            // Print
+            {L"context-print-selection", L"\xE749"},
+            {L"context-printframe", L"\xE749"},
+            // Search
+            {L"context-searchselect", L"\xE721"},
+            {L"context-searchselect-private", L"\xE721"},
+            {L"context-visual-search", L"\xE721"},
+            // LocaleLanguage
+            {L"context-translate-selection", L"\xF2B7"},
+            // Mail
+            {L"context-sendimage", L"\xE715"},
+            {L"context-sendaudio", L"\xE715"},
+            {L"context-sendvideo", L"\xE715"},
+            {L"use-relay-mask", L"\xE715"},
+            // PasswordKeyShow
+            {L"fill-login", L"\xE9A8"},
+            {L"fill-login-generated-password", L"\xE9A8"},
+            {L"manage-saved-logins", L"\xE9A8"},
+            // SearchAndApps
+            {L"context-add-engine", L"\xE773"},
+            // TextSelect
+            {L"context-imagetext", L"\xF683"},
+            // Picture
+            {L"context-setDesktopBackground", L"\xE8B9"},
+            // Info
+            {L"context-viewimageinfo", L"\xE946"},
+            {L"context-viewframeinfo", L"\xE946"},
+            {L"context-viewimagedesc", L"\xE946"},
+            {L"context-media-eme-learnmore", L"\xE946"},
+            // Play
+            {L"context-media-play", L"\xE768"},
+            // Pause
+            {L"context-media-pause", L"\xE769"},
+            // Mute
+            {L"context-media-mute", L"\xE74F"},
+            // Volume
+            {L"context-media-unmute", L"\xE767"},
+            // SpeedHigh
+            {L"context-media-playbackrate", L"\xEC4A"},
+            // FullScreen
+            {L"context-video-fullscreen", L"\xE740"},
+            // Dictionary
+            {L"spell-add-to-dictionary", L"\xE82D"},
+            {L"spell-dictionaries", L"\xE82D"},
+            {L"spell-add-dictionaries", L"\xE82D"},
+            {L"spell-add-dictionaries-main", L"\xE82D"},
+            // Comment
+            {L"context-pdfjs-comment-selection", L"\xE90A"},
+            // Highlight
+            {L"context-pdfjs-highlight-selection", L"\xE7E6"},
+            // View
+            {L"context-reveal-password", L"\xE890"},
+            // OpenInNewWindow
+            {L"context-showonlythisframe", L"\xE8A7"},
+            // Page
+            {L"frame", L"\xE7C3"},
+        };
+        auto key = row.GetNamedString(L"key");
+        for (auto const& entry : entries)
+            if (key == entry.command) return entry.glyph;
+        return {};
+    }
+    std::optional<Microsoft::UI::Xaml::Controls::IconElement> ChangedIcon(Object const& row, uint32_t id) {
+        using namespace Microsoft::UI::Xaml;
+        using namespace Microsoft::UI::Xaml::Controls;
+        auto image = row.GetNamedValue(L"image", Value::CreateNullValue());
+        bool hasArtwork = image.ValueType() == winrt::Windows::Data::Json::JsonValueType::Object;
+        auto glyph = hasArtwork ? winrt::hstring{} : MenuGlyph(row);
+        auto key = image.Stringify() + glyph;
+        if (imageKeys[id] == key) return std::nullopt;
+        IconElement icon{nullptr};
+        if (hasArtwork) {
+            ImageIcon picture;
+            picture.Source(NativeJson::DecodeImage(image.GetObject()));
+            icon = picture;
+        } else if (!glyph.empty()) {
+            FontIcon symbol;
+            symbol.FontSize(row.GetNamedBoolean(L"primary", false) ? 14 : 16);
+            symbol.Glyph(glyph);
+            icon = symbol;
+        }
+        if (icon)
+            Automation::AutomationProperties::SetAccessibilityView(icon, Automation::Peers::AccessibilityView::Raw);
+        imageKeys[id] = key;
+        return icon;
+    }
     void Populate(Array const& entries, Items const& target, std::set<uint32_t>& present, uint32_t parent = 0) {
         using namespace Microsoft::UI::Xaml;
         using namespace Microsoft::UI::Xaml::Controls;
@@ -251,6 +444,7 @@ struct NativePageContextMenu {
                                             })),
                                         true);
                     }
+                    BoundMenuLabel(item, false);
                     controls.insert_or_assign(id, item);
                     kinds[id] = kind;
                     imageKeys.erase(id);
@@ -289,35 +483,13 @@ struct NativePageContextMenu {
                 } else
                     item.as<MenuFlyoutItem>().Text(row.GetNamedString(L"label"));
                 phase = "icon";
-                auto image = row.GetNamedValue(L"image", Value::CreateNullValue());
-                auto glyph = row.GetNamedString(L"glyph");
-                auto imageKey = image.Stringify() + glyph;
-                if (imageKeys[id] != imageKey) {
-                    imageKeys[id] = imageKey;
-                    IconElement icon{nullptr};
-                    if (image.ValueType() == winrt::Windows::Data::Json::JsonValueType::Object) {
-                        ImageIcon picture;
-                        picture.Source(NativeJson::DecodeImage(image.GetObject()));
-                        icon = picture;
-                    } else if (!glyph.empty()) {
-                        FontIcon vector;
-                        vector.FontSize(14);
-                        vector.Glyph(glyph == L"back"      ? L"\xE72B"
-                                     : glyph == L"forward" ? L"\xE72A"
-                                     : glyph == L"reload"  ? L"\xE72C"
-                                     : glyph == L"stop"    ? L"\xE711"
-                                                           : L"\xE734");
-                        icon = vector;
-                    }
-                    if (icon)
-                        Automation::AutomationProperties::SetAccessibilityView(
-                            icon, Automation::Peers::AccessibilityView::Raw);
+                if (auto icon = ChangedIcon(row, id)) {
                     if (auto sub = item.try_as<MenuFlyoutSubItem>())
-                        sub.Icon(icon);
+                        sub.Icon(*icon);
                     else if (auto toggle = item.try_as<ToggleMenuFlyoutItem>())
-                        toggle.Icon(icon);
+                        toggle.Icon(*icon);
                     else
-                        item.as<MenuFlyoutItem>().Icon(icon);
+                        item.as<MenuFlyoutItem>().Icon(*icon);
                 }
                 ordered.push_back(item);
             }
@@ -341,6 +513,108 @@ struct NativePageContextMenu {
                         diagnosticId, phase, unsigned(error.code().value));
             throw;
         }
+    }
+    static void BoundMenuLabel(Microsoft::UI::Xaml::Controls::Control const& control, bool overflow) {
+        using namespace Microsoft::UI::Xaml;
+        using namespace Microsoft::UI::Xaml::Controls;
+        control.MaxWidth(256);
+        auto hovered = std::make_shared<bool>(false);
+        auto pending = std::make_shared<bool>(false);
+        auto update = [weak = winrt::make_weak(control), hovered, pending, overflow]() {
+            auto owner = weak.get();
+            if (!owner || *pending) return;
+            *pending = owner.DispatcherQueue().TryEnqueue([weak, hovered, pending, overflow] {
+                *pending = false;
+                auto row = weak.get();
+                if (!row || !row.IsLoaded() || !Media::VisualTreeHelper::GetChildrenCount(row)) return;
+                auto root = Media::VisualTreeHelper::GetChild(row, 0).try_as<FrameworkElement>();
+                auto label =
+                    root ? root.FindName(overflow ? L"OverflowTextLabel" : L"TextBlock").try_as<TextBlock>() : nullptr;
+                auto tip = ToolTipService::GetToolTip(row).try_as<ToolTip>();
+                // Changing a popup from within a menu's own focus, measure or dismissal
+                // callback can reenter XAML while it is updating the cascading popup tree.
+                const bool trimmed = label && label.IsTextTrimmed();
+                const bool show = trimmed && (*hovered || row.FocusState() == FocusState::Keyboard);
+                if (!show) {
+                    if (tip && tip.IsOpen()) tip.IsOpen(false);
+                    if (tip && !trimmed) ToolTipService::SetToolTip(row, nullptr);
+                    return;
+                }
+                if (!tip) {
+                    tip = ToolTip();
+                    Data::Binding binding;
+                    binding.Source(label);
+                    binding.Path(PropertyPath(L"Text"));
+                    tip.SetBinding(ContentControl::ContentProperty(), binding);
+                    tip.Placement(Primitives::PlacementMode::Top);
+                    ToolTipService::SetToolTip(row, tip);
+                }
+                if (!tip.IsOpen()) tip.IsOpen(true);
+            });
+        };
+        control.Loaded([overflow, update](winrt::Windows::Foundation::IInspectable const& sender, auto const&) {
+            auto item = sender.as<Control>();
+            if (!Media::VisualTreeHelper::GetChildrenCount(item)) return;
+            auto root = Media::VisualTreeHelper::GetChild(item, 0).try_as<FrameworkElement>();
+            auto label =
+                root ? root.FindName(overflow ? L"OverflowTextLabel" : L"TextBlock").try_as<TextBlock>() : nullptr;
+            if (label && label.TextTrimming() != TextTrimming::CharacterEllipsis) {
+                label.IsTextTrimmedChanged([update](auto const&, auto const&) { update(); });
+                label.TextTrimming(TextTrimming::CharacterEllipsis);
+            }
+            update();
+        });
+        // The stock cascading menu marks these pointer events handled.
+        control.AddHandler(UIElement::PointerEnteredEvent(),
+                           winrt::box_value(Microsoft::UI::Xaml::Input::PointerEventHandler(
+                               [hovered, update](auto const&, auto const&) {
+                                   *hovered = true;
+                                   update();
+                               })),
+                           true);
+        control.AddHandler(UIElement::PointerExitedEvent(),
+                           winrt::box_value(Microsoft::UI::Xaml::Input::PointerEventHandler(
+                               [hovered, update](auto const&, auto const&) {
+                                   *hovered = false;
+                                   update();
+                               })),
+                           true);
+        control.GotFocus([update](auto const&, auto const&) { update(); });
+        control.LostFocus([hovered, update](auto const&, auto const&) {
+            *hovered = false;
+            update();
+        });
+        control.Unloaded([hovered](auto const&, auto const&) { *hovered = false; });
+    }
+    static void StyleNavigationSurface(winrt::Windows::Foundation::IInspectable const& sender,
+                                       Microsoft::UI::Xaml::RoutedEventArgs const&) {
+        using namespace Microsoft::UI::Xaml;
+        using namespace Microsoft::UI::Xaml::Controls;
+        // WinUI hosts the two acrylic backdrops separately. Paint above each backdrop,
+        // retaining the stock corner, separator, focus and pointer-state templates.
+        if (winrt::Windows::UI::ViewManagement::AccessibilitySettings().HighContrast()) return;
+        auto node = sender.as<DependencyObject>();
+        while (node && !node.try_as<Primitives::CommandBarFlyoutCommandBar>())
+            node = Media::VisualTreeHelper::GetParent(node);
+        if (!node || !Media::VisualTreeHelper::GetChildrenCount(node)) return;
+        auto root = Media::VisualTreeHelper::GetChild(node, 0).try_as<FrameworkElement>();
+        if (!root) return;
+        auto primary = root.FindName(L"PrimaryItemsRoot").try_as<Grid>();
+        auto secondary = root.FindName(L"SecondaryItemsControl").try_as<CommandBarOverflowPresenter>();
+        if (!primary || !secondary || primary.Style()) return;
+        primary.Style(Markup::XamlReader::Load(LR"(
+            <Style xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" TargetType="Grid">
+                <Setter Property="Background" Value="{ThemeResource SolidBackgroundFillColorTertiaryBrush}"/>
+            </Style>)")
+                          .as<Style>());
+        auto listStyle = Markup::XamlReader::Load(
+                             LR"(
+            <Style xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" TargetType="CommandBarOverflowPresenter">
+                <Setter Property="Background" Value="{ThemeResource SolidBackgroundFillColorTertiaryBrush}"/>
+            </Style>)")
+                             .as<Style>();
+        listStyle.BasedOn(secondary.Style());
+        secondary.Style(listStyle);
     }
     void PopulateCommands(Array const& entries, Microsoft::UI::Xaml::Controls::CommandBarFlyout const& bar,
                           std::set<uint32_t>& present) {
@@ -432,6 +706,10 @@ struct NativePageContextMenu {
                                        true);
                 }
                 Automation::AutomationProperties::SetAutomationId(control, L"FennPageContext-" + std::to_wstring(id));
+                if (!primary)
+                    BoundMenuLabel(control, true);
+                else if (!bar.PrimaryCommands().Size())
+                    control.Loaded(StyleNavigationSurface);
                 rootControls.insert_or_assign(id, control);
                 (primary ? bar.PrimaryCommands() : bar.SecondaryCommands()).Append(control.as<ICommandBarElement>());
             }
@@ -440,7 +718,7 @@ struct NativePageContextMenu {
             control.IsEnabled(row.GetNamedBoolean(L"enabled"));
             control.AccessKey(row.GetNamedString(L"accessKey"));
             Automation::AutomationProperties::SetName(control, label);
-            ToolTipService::SetToolTip(control, winrt::box_value(label));
+            if (primary) ToolTipService::SetToolTip(control, winrt::box_value(label));
             if (auto toggle = control.try_as<AppBarToggleButton>()) {
                 toggle.Label(label);
                 toggle.IsChecked(row.GetNamedBoolean(L"checked"));
@@ -452,33 +730,11 @@ struct NativePageContextMenu {
                     button.IsCompact(true);
                 }
             }
-            auto image = row.GetNamedValue(L"image", Value::CreateNullValue());
-            auto glyph = row.GetNamedString(L"glyph");
-            auto imageKey = image.Stringify() + glyph;
-            if (imageKeys[id] != imageKey) {
-                imageKeys[id] = imageKey;
-                IconElement icon{nullptr};
-                if (image.ValueType() == winrt::Windows::Data::Json::JsonValueType::Object) {
-                    ImageIcon picture;
-                    picture.Source(NativeJson::DecodeImage(image.GetObject()));
-                    icon = picture;
-                } else if (!glyph.empty()) {
-                    FontIcon vector;
-                    vector.FontSize(14);
-                    vector.Glyph(glyph == L"back"      ? L"\xE72B"
-                                 : glyph == L"forward" ? L"\xE72A"
-                                 : glyph == L"reload"  ? L"\xE72C"
-                                 : glyph == L"stop"    ? L"\xE711"
-                                                       : L"\xE734");
-                    icon = vector;
-                }
-                if (icon)
-                    Automation::AutomationProperties::SetAccessibilityView(icon,
-                                                                           Automation::Peers::AccessibilityView::Raw);
+            if (auto icon = ChangedIcon(row, id)) {
                 if (auto toggle = control.try_as<AppBarToggleButton>())
-                    toggle.Icon(icon);
+                    toggle.Icon(*icon);
                 else
-                    control.as<AppBarButton>().Icon(icon);
+                    control.as<AppBarButton>().Icon(*icon);
             }
             if (submenu) {
                 auto children = control.as<AppBarButton>().Flyout().as<MenuFlyout>();
