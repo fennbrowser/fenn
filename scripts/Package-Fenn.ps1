@@ -71,6 +71,29 @@ try {
         $buildLock = [IO.File]::Open((Join-Path $devObj 'fenn-build.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
     }
     if ($CurrentUpdate) {
+        # A native UI that no longer matches the checkout is rebuilt and staged here, but only when
+        # nothing the full build produces could be stale; otherwise the preflight asks for a full build.
+        $ticket = Join-Path ([IO.Path]::GetTempPath()) ("fenn-native-" + [guid]::NewGuid() + ".json")
+        try {
+            & $python (Join-Path $PSScriptRoot 'BuildProvenance.py') native-status $ticket
+            if ($LASTEXITCODE -eq 10) {
+                # Fresh production outputs only: a clean rebuild, and no inherited test-build switches.
+                $testSwitches = 'FennShellTesting', 'FennEngineLinkTesting', 'WinUIPaneTesting'
+                $savedSwitches = @{}
+                foreach ($name in $testSwitches) { $savedSwitches[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }
+                try {
+                    foreach ($name in $testSwitches) { [Environment]::SetEnvironmentVariable($name, $null, 'Process') }
+                    foreach ($step in @(@('Build-WinUIPane.ps1', '-Rebuild'), @('Build-FennShellMilestone.ps1', '-Rebuild', '-Stage'))) {
+                        & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot $step[0]) @($step | Select-Object -Skip 1)
+                        if ($LASTEXITCODE) { throw "Native UI rebuild failed in $($step[0]): $LASTEXITCODE" }
+                    }
+                } finally {
+                    foreach ($name in $testSwitches) { [Environment]::SetEnvironmentVariable($name, $savedSwitches[$name], 'Process') }
+                }
+                & $python (Join-Path $PSScriptRoot 'BuildProvenance.py') native-restamp $ticket
+                if ($LASTEXITCODE) { throw "Recording the rebuilt native UI failed: $LASTEXITCODE" }
+            }
+        } finally { [IO.File]::Delete($ticket) }
         & $python $packager --check-update --sdk-bin $SdkBin
         if ($LASTEXITCODE) { exit $LASTEXITCODE }
     }
