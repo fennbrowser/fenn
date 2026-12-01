@@ -9,6 +9,8 @@ import os
 from pathlib import Path, PurePosixPath, PureWindowsPath
 import shutil
 import struct
+import sys
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "build/winui-pane/x64/Release"
@@ -63,13 +65,21 @@ def remove_self_contained_staging(dest_dir, record):
     and a directory symlink or junction is left alone (as far as the platform reports it:
     a broken directory link may look like a file link and be removed as a link).
     Metadata checks follow links, but only the link itself is ever unlinked; its referent is never deleted."""
-    if not record.is_file():
+    if record.is_symlink() or not record.is_file():
+        return 0  # A record reached through a link is not read or trusted; staging replaces it.
+    data = record.read_bytes()  # A read error propagates: the receipt may be valid.
+    try:
+        previous = json.loads(data.decode("utf-8"))  # Strict: malformed UTF-8 is invalid content, never repaired.
+    except ValueError:  # Includes UnicodeDecodeError and JSONDecodeError.
+        previous = None
+    if not isinstance(previous, dict) or not isinstance(previous.get("files", []), list):
+        # Not a staging record (for example a hardlink to another file): nothing to retire, nothing trusted.
+        print(f"Ignoring {record}: it is not a usable staging record; staging will replace it.", file=sys.stderr)
         return 0
-    previous = json.loads(record.read_text(encoding="utf-8"))
     root = dest_dir.resolve()
     targets = []
     for entry in previous.get("files", []):
-        if "imageSha256" not in entry:
+        if not isinstance(entry, dict) or "imageSha256" not in entry:
             continue  # A framework-dependent record.
         name = entry.get("file")
         # Text checks first: resolving an anchored path (UNC, drive or root) can touch the network or disk.
@@ -117,6 +127,29 @@ def copy_replacing(source, target):
             shutil.copyfileobj(stream, output)
 
 
+def write_record(record, text):
+    """Write the staging record without following a link at its path.
+
+    Path.write_text opens an existing path for writing, so a symlink there (even a dangling one)
+    would redirect the write. Write an exclusively created sibling file and replace the entry; a
+    failure keeps the previous record and removes the temporary file. The directory holding the
+    record (artifacts/setup) is the trusted boundary: a link in its own path is not checked."""
+    record.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, name = tempfile.mkstemp(dir=record.parent, prefix=f".{record.name}.", suffix=".tmp")
+    temporary = Path(name)
+    try:
+        try:
+            output = os.fdopen(descriptor, "w", encoding="utf-8")
+        except BaseException:
+            os.close(descriptor)  # Windows cannot delete a file that is still open.
+            raise
+        with output:
+            output.write(text)
+        os.replace(temporary, record)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 def stage(source_dir=SOURCE, dest_dir=DEST, record=RECORD, *, shell_dir=SHELL_SOURCE, link_dir=LINK_SOURCE):
     sources = production_sources(source_dir, shell_dir, link_dir)
     missing = [str(p) for p in sources if not p.is_file()]
@@ -125,11 +158,10 @@ def stage(source_dir=SOURCE, dest_dir=DEST, record=RECORD, *, shell_dir=SHELL_SO
     removed = remove_self_contained_staging(dest_dir, record)
     for source in sources:
         copy_replacing(source, dest_dir / source.name)
-    record.parent.mkdir(parents=True, exist_ok=True)
-    record.write_text(json.dumps({
+    write_record(record, json.dumps({
         "runtime": "Microsoft.WindowsAppRuntime.2 framework (bootstrapped when unpackaged)",
         "files": [{"file": p.name, "sha256": hashlib.sha256(p.read_bytes()).hexdigest()} for p in sources],
-    }, indent=2), encoding="utf-8")
+    }, indent=2))
     print(f"Staged {', '.join(STAGED)}; removed {removed} self-contained runtime files; record: {record}")
 
 

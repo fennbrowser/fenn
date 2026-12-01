@@ -500,6 +500,116 @@ class DevPackageTests(unittest.TestCase):
                 staging.copy_replacing(source / staging.STAGED[0], target)
             self.assertEqual(outside.read_bytes(), b"precious")
 
+    def test_staging_replaces_a_link_at_the_record_path_instead_of_writing_through_it(self):
+        for kind in ("dangling", "existing"):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                source, dest, _ = self.staging_fixture(root)
+                record = root / "setup" / "record.json"
+                record.parent.mkdir()
+                victim = root / "victim.txt"
+                if kind == "existing":
+                    victim.write_bytes(b"precious")
+                try:
+                    os.symlink(victim, record)
+                except OSError:
+                    self.skipTest("this host cannot create symlinks")
+                staging.stage(source, dest, record, shell_dir=source, link_dir=source)
+                self.assertEqual(victim.exists() and victim.read_bytes(), b"precious" if kind == "existing" else False)
+                self.assertFalse(record.is_symlink())
+                self.assertEqual([f["file"] for f in json.loads(record.read_text(encoding="utf-8"))["files"]],
+                                 list(staging.STAGED))
+                self.assertEqual([p.name for p in record.parent.iterdir()], [record.name])
+
+    def test_staging_replaces_a_hardlinked_or_unparseable_record_without_touching_the_other_name(self):
+        for kind in ("hardlink to a non-JSON file", "corrupt record", "JSON that is not a record"):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                source, dest, _ = self.staging_fixture(root)
+                record = root / "setup" / "record.json"
+                record.parent.mkdir()
+                other = root / "other.txt"
+                other.write_bytes(b"not json at all")
+                if kind.startswith("hardlink"):
+                    try:
+                        os.link(other, record)
+                    except OSError:
+                        self.skipTest("this host cannot create hardlinks")
+                else:
+                    record.write_bytes(b"{broken" if kind == "corrupt record" else b'["a", "list"]')
+                staging.stage(source, dest, record, shell_dir=source, link_dir=source)
+                self.assertEqual(other.read_bytes(), b"not json at all")
+                self.assertEqual([f["file"] for f in json.loads(record.read_text(encoding="utf-8"))["files"]],
+                                 list(staging.STAGED))
+
+    def test_a_receipt_with_malformed_utf8_deletes_nothing(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source, dest, record = self.staging_fixture(root)
+            (dest / "Microsoft.UI.Xaml.dll").write_bytes(b"runtime")
+            # Valid JSON syntax, but one entry holds an invalid UTF-8 byte: replacement decoding would
+            # have repaired it into a different, parseable file name and honored the whole inventory.
+            record.write_bytes(b'{"files": [{"file": "Microsoft.UI.Xaml.dll", "imageSha256": "x"},'
+                               b' {"file": "Other' + bytes([0xFF]) + b'.dll", "imageSha256": "x"}]}')
+            staging.stage(source, dest, record, shell_dir=source, link_dir=source)
+            self.assertEqual((dest / "Microsoft.UI.Xaml.dll").read_bytes(), b"runtime")  # Preserved.
+            self.assertEqual([f["file"] for f in json.loads(record.read_text(encoding="utf-8"))["files"]],
+                             list(staging.STAGED))
+
+    def test_an_unreadable_valid_receipt_aborts_before_anything_is_staged(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source, dest, record = self.staging_fixture(root)
+            (dest / "Microsoft.UI.Xaml.dll").write_bytes(b"runtime")
+            receipt = json.dumps({"files": [{"file": "Microsoft.UI.Xaml.dll", "sha256": "x", "imageSha256": "x"}]})
+            record.write_text(receipt)
+            real_read = Path.read_bytes
+
+            def deny(path, *args, **kwargs):
+                if path == record:
+                    raise PermissionError("locked")
+                return real_read(path, *args, **kwargs)
+
+            with patch.object(Path, "read_bytes", deny), self.assertRaises(PermissionError):
+                staging.stage(source, dest, record, shell_dir=source, link_dir=source)
+            # The receipt, the runtime it lists and the old state survive for a retry; nothing was staged.
+            self.assertEqual(record.read_text(), receipt)
+            self.assertTrue((dest / "Microsoft.UI.Xaml.dll").exists())
+            self.assertFalse((dest / staging.STAGED[0]).exists())
+            staging.stage(source, dest, record, shell_dir=source, link_dir=source)  # The retry retires it.
+            self.assertFalse((dest / "Microsoft.UI.Xaml.dll").exists())
+
+    def test_a_failed_record_write_keeps_the_previous_record_and_leaves_no_temporary_file(self):
+        with tempfile.TemporaryDirectory() as temp:
+            record = Path(temp) / "setup" / "record.json"
+            staging.write_record(record, '{"previous": true}')
+            with patch.object(os, "replace", side_effect=PermissionError("locked")), self.assertRaises(PermissionError):
+                staging.write_record(record, '{"new": true}')
+            self.assertEqual(record.read_text(encoding="utf-8"), '{"previous": true}')
+            self.assertEqual([p.name for p in record.parent.iterdir()], [record.name])
+            # A failure creating or writing the temporary file (disk full) cleans up too.
+            with patch.object(os, "fdopen", side_effect=OSError("disk full")), self.assertRaises(OSError):
+                staging.write_record(record, '{"new": true}')
+            real_fdopen = os.fdopen
+
+            class FullDisk:
+                def __init__(self, *args, **kwargs):
+                    self.stream = real_fdopen(*args, **kwargs)
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *exc):
+                    self.stream.close()
+
+                def write(self, text):
+                    raise OSError("disk full while writing")
+
+            with patch.object(os, "fdopen", FullDisk), self.assertRaises(OSError):
+                staging.write_record(record, '{"new": true}')
+            self.assertEqual(record.read_text(encoding="utf-8"), '{"previous": true}')
+            self.assertEqual([p.name for p in record.parent.iterdir()], [record.name])
+
     def test_an_unreadable_source_leaves_the_existing_output_in_place(self):
         with tempfile.TemporaryDirectory() as temp:
             source, dest, record = self.staging_fixture(Path(temp))
