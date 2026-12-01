@@ -366,6 +366,83 @@ class DevPackageTests(unittest.TestCase):
             staging.stage(source, dest, record, shell_dir=source, link_dir=source)  # A framework-dependent record removes nothing.
             self.assertTrue((dest / "unrelated.dll").exists())
 
+    def test_staging_cleanup_rejects_records_that_leave_the_staging_directory(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source, dest, record = root / "source", root / "dest", root / "record.json"
+            outside = root / "outside.txt"
+            dest.mkdir()
+            source.mkdir()
+            for name in staging.STAGED:
+                (source / name).write_bytes(name.encode())
+            outside.write_bytes(b"precious")
+            (dest / "Microsoft.UI.Xaml.dll").write_bytes(b"runtime")
+            hostile = ["../outside.txt", str(outside), "nested/../../outside.txt", "..", "", "sub/C:evil.txt",
+                       "C:evil.txt", "runtime.dll:stream"]
+            for bad in hostile:
+                with self.subTest(entry=bad):
+                    # The valid entry comes first: nothing may be deleted before every entry is checked.
+                    record.write_text(json.dumps({"files": [
+                        {"file": "Microsoft.UI.Xaml.dll", "imageSha256": "x"},
+                        {"file": bad, "imageSha256": "x"}]}))
+                    with self.assertRaisesRegex(ValueError, "outside the staging directory"):
+                        staging.stage(source, dest, record, shell_dir=source, link_dir=source)
+                    self.assertEqual(outside.read_bytes(), b"precious")
+                    self.assertTrue((dest / "Microsoft.UI.Xaml.dll").exists())
+                    self.assertFalse((dest / "FennPane.dll").exists())  # Nothing was staged either.
+            # Anchored entries (UNC, root, drive) are rejected from their text alone, before any
+            # file-system or network access: only the staging directory itself may be resolved.
+            real_resolve = Path.resolve
+            resolved = []
+
+            def spy(path, *args, **kwargs):
+                resolved.append(str(path))
+                if path != dest:  # Never let a regression contact the test host name.
+                    raise AssertionError(f"resolved {path}")
+                return real_resolve(path, *args, **kwargs)
+
+            slash = chr(92)
+            for anchored in ("//server/share/x.dll", slash * 2 + "server" + slash + "share" + slash + "x.dll",
+                             "/rooted.dll", slash + "rooted.dll", "C:" + slash + "x.dll"):
+                with self.subTest(entry=anchored):
+                    resolved.clear()
+                    record.write_text(json.dumps({"files": [{"file": anchored, "imageSha256": "x"}]}))
+                    with patch.object(Path, "resolve", spy), self.assertRaisesRegex(ValueError, "outside the staging directory"):
+                        staging.stage(source, dest, record, shell_dir=source, link_dir=source)
+                    self.assertEqual(resolved, [str(dest)])
+            record.write_text(json.dumps({"files": [{"file": ["not", "a", "name"], "imageSha256": "x"}]}))
+            with self.assertRaisesRegex(ValueError, "outside the staging directory"):
+                staging.stage(source, dest, record, shell_dir=source, link_dir=source)
+            # Links: a directory link or junction is never followed or removed, and a broken or file
+            # link is removed as a link. Creating links needs privileges the host may lack.
+            elsewhere = root / "elsewhere"
+            elsewhere.mkdir()
+            (elsewhere / "keep.dll").write_bytes(b"keep")
+            try:
+                os.symlink(elsewhere, dest / "dirlink", target_is_directory=True)
+                os.symlink(root / "missing.dll", dest / "broken.dll")
+            except OSError:
+                pass
+            else:
+                record.write_text(json.dumps({"files": [{"file": name, "imageSha256": "x"}
+                                                        for name in ("dirlink", "broken.dll", "dirlink/keep.dll")]}))
+                with self.assertRaisesRegex(ValueError, "outside the staging directory"):
+                    staging.stage(source, dest, record, shell_dir=source, link_dir=source)
+                record.write_text(json.dumps({"files": [{"file": name, "imageSha256": "x"}
+                                                        for name in ("dirlink", "broken.dll")]}))
+                staging.stage(source, dest, record, shell_dir=source, link_dir=source)
+                self.assertTrue((dest / "dirlink").is_symlink())
+                self.assertFalse(os.path.lexists(dest / "broken.dll"))
+                self.assertEqual((elsewhere / "keep.dll").read_bytes(), b"keep")
+                (dest / "dirlink").unlink()
+            # A dotted path that stays inside the directory is still a valid, retired runtime file.
+            (dest / "sub").mkdir()
+            (dest / "sub/old.dll").write_bytes(b"runtime")
+            record.write_text(json.dumps({"files": [{"file": "sub/../sub/old.dll", "imageSha256": "x"}]}))
+            staging.stage(source, dest, record, shell_dir=source, link_dir=source)
+            self.assertFalse((dest / "sub").exists())
+            self.assertEqual(outside.read_bytes(), b"precious")
+
     def test_missing_peer_is_rejected_before_existing_staging_is_modified(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
