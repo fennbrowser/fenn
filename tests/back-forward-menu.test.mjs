@@ -19,7 +19,7 @@ function fixture({count=20,index=10,fallback=false,filter=false}={}){
     hidePopup(){calls.push('hide');}
   }
   const browser={browsingContext:{sessionHistory:fallback?null:history,currentWindowGlobal:{innerWindowId:7}},contentPrincipal:{equals:p=>p===browser.contentPrincipal}};
-  const tab={linkedBrowser:browser},window={gBrowser:{selectedTab:tab,selectedBrowser:browser},document:{createXULElement:()=>new Node()},
+  const tab={linkedBrowser:browser,getAttribute:()=>null},window={gBrowser:{selectedTab:tab,selectedBrowser:browser,getIcon:()=>null},document:{createXULElement:()=>new Node()},
     XULBrowserWindow:{setOverLink:v=>calls.push(['status',v])},MutationObserver:class{observe(){}disconnect(){}},
     MouseEvent:class{constructor(type,options){Object.assign(this,{type},options);}},
     windowUtils:{setHandlingUserInput:()=>({destruct:()=>calls.push('input-end')})},BrowserCommands:{gotoHistoryIndex:event=>calls.push(['navigate',event.target.getAttribute('index'),event.target.getAttribute('historyindex'),event.button,event.ctrlKey,event.shiftKey])},
@@ -82,15 +82,15 @@ test('hover status and icon-only revision handoff do not navigate or retarget en
 });
 test('favicon completion publishes a new immutable description and cannot resurrect dismissal',async()=>{
  for(const dismiss of [false,true]){
-  const f=fixture({count:2,index:1});let finish;
-  f.window.Image=class{naturalWidth=16;naturalHeight=16;decode(){return new Promise(resolve=>finish=resolve);}};
+  const f=fixture({count:2,index:1});const finishes=[];
+  f.window.Image=class{naturalWidth=16;naturalHeight=16;decode(){return new Promise(resolve=>finishes.push(resolve));}};
   f.window.document.createElementNS=()=>({getContext:()=>({drawImage(){},getImageData(){return {};}})});
   f.toolbar.owner.encodePixels=()=>({width:16,height:16,pixels:'00'.repeat(1024)});
   const pending=f.menu.open(1,'back'),first=f.menu.snapshot();assert.equal(first.revision,1);assert(first.items.every(i=>i.image===null));
-  await new Promise(resolve=>setImmediate(resolve));if(dismiss)f.menu.dismiss();finish();await pending;
+  await new Promise(resolve=>setImmediate(resolve));if(dismiss)f.menu.dismiss();for(const finish of finishes)finish();await pending;
   assert(first.items.every(i=>i.image===null),'a published revision is immutable');
   if(dismiss){assert.equal(f.menu.description,null);assert.equal(f.menu.session,0);}
-  else{const next=f.menu.snapshot();assert.equal(next.revision,2);assert(next.items.some(i=>i.image));assert.notEqual(next,first);}
+  else{const next=f.menu.snapshot();assert.equal(next.revision,2);assert(next.items.every(i=>i.image));assert.notEqual(next,first);}
  }
 });
 
@@ -98,3 +98,54 @@ test('missing stored favicons publish the native default without decoding black 
  const f=fixture();let decodes=0;f.favicons.getFaviconForPage=async()=>null;f.window.Image=class{decode(){decodes++;return Promise.reject();}};
  const model=await f.open();assert.equal(model.revision,2);assert(model.items.every(i=>i.image===null));assert.equal(decodes,0);
 });
+
+test('the checked row uses the live tab favicon even when Places has no artwork', async () => {
+  const f = fixture({ count: 3, index: 1 });
+  const icon = 'data:image/png;base64,AQ==';
+  const lookups = [];
+  const decodes = [];
+  f.window.gBrowser.getIcon = () => icon;
+  f.window.gBrowser.selectedTab.getAttribute = name => name === "image" ? icon : null;
+  f.favicons.getFaviconForPage = async uri => {
+    lookups.push(uri.spec);
+    return null;
+  };
+  f.window.Image = class {
+    naturalWidth = 16;
+    naturalHeight = 16;
+    async decode() { decodes.push(this.src); }
+  };
+  f.window.document.createElementNS = () => ({
+    getContext: () => ({ drawImage() {}, getImageData() { return {}; } }),
+  });
+  f.toolbar.owner.encodePixels = () => ({ width: 16, height: 16, pixels: '00'.repeat(1024) });
+
+  await f.menu.open(1, 'forward');
+  const model = f.menu.snapshot();
+  assert.deepEqual(decodes, [icon]);
+  assert.deepEqual(lookups, ['https://example.com/2', 'https://example.com/0']);
+  const checked = model.items.find(item => item.checked);
+  assert.equal(checked.label, 'Page 1');
+  assert.ok(checked.image);
+  assert.ok(model.items.filter(item => !item.checked).every(item => item.image === null));
+});
+
+for (const live of [true, false]) {
+  test(`checked row ${live ? 'uses the remotely decoded tab image' : 'ignores a stale tab image'}`, async () => {
+    const f = fixture({ count: 2, index: 1 });
+    const tabImage = 'moz-remote-image://?fixture=tab-icon';
+    const storedImage = 'data:image/png;base64,AQ==';
+    const decodes = [];
+    f.window.gBrowser.getIcon = () => live ? 'data:image/svg+xml;base64,AA==' : null;
+    f.window.gBrowser.selectedTab.getAttribute = name => name === 'image' ? tabImage : null;
+    f.favicons.getFaviconForPage = async uri => uri.spec.endsWith('/1')
+      ? { dataURI: { spec: storedImage } }
+      : null;
+    f.window.Image = class {
+      async decode() { decodes.push(this.src); }
+    };
+
+    await f.open();
+    assert.deepEqual(decodes, [live ? tabImage : storedImage]);
+  });
+}
