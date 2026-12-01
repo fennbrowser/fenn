@@ -102,6 +102,21 @@ def remove_self_contained_staging(dest_dir, record):
     return removed
 
 
+def copy_replacing(source, target):
+    """Copy source to target without writing through a link at target.
+
+    shutil.copyfile opens an existing destination for writing, which follows a symlink and writes
+    through a hardlink, changing a file outside the staging directory. Remove the existing entry
+    (a link or file; the link's referent is untouched) and create the file exclusively: "x" mode
+    never follows a link and fails if something reappears between the two steps. As before, a
+    killed run can leave a partial output, and a DLL loaded by a running process cannot be removed."""
+    with source.open("rb") as stream:  # Open the source first: an unreadable one must not cost the existing output.
+        if os.path.lexists(target):
+            target.unlink()
+        with target.open("xb") as output:
+            shutil.copyfileobj(stream, output)
+
+
 def stage(source_dir=SOURCE, dest_dir=DEST, record=RECORD, *, shell_dir=SHELL_SOURCE, link_dir=LINK_SOURCE):
     sources = production_sources(source_dir, shell_dir, link_dir)
     missing = [str(p) for p in sources if not p.is_file()]
@@ -109,7 +124,7 @@ def stage(source_dir=SOURCE, dest_dir=DEST, record=RECORD, *, shell_dir=SHELL_SO
         raise RuntimeError(f"Build the pane and shell peers first (Build-WinUIPane.ps1, Build-FennShellMilestone.ps1); missing {missing}")
     removed = remove_self_contained_staging(dest_dir, record)
     for source in sources:
-        shutil.copyfile(source, dest_dir / source.name)
+        copy_replacing(source, dest_dir / source.name)
     record.parent.mkdir(parents=True, exist_ok=True)
     record.write_text(json.dumps({
         "runtime": "Microsoft.WindowsAppRuntime.2 framework (bootstrapped when unpackaged)",
