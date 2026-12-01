@@ -443,6 +443,90 @@ class DevPackageTests(unittest.TestCase):
             self.assertFalse((dest / "sub").exists())
             self.assertEqual(outside.read_bytes(), b"precious")
 
+    def staging_fixture(self, root):
+        source, dest, record = root / "source", root / "dest", root / "record.json"
+        dest.mkdir()
+        source.mkdir()
+        for name in staging.STAGED:
+            (source / name).write_bytes(b"new " + name.encode())
+        return source, dest, record
+
+    def assert_staged_cleanly(self, source, dest, record):
+        staging.stage(source, dest, record, shell_dir=source, link_dir=source)
+        for name in staging.STAGED:
+            self.assertFalse((dest / name).is_symlink())
+            self.assertEqual((dest / name).read_bytes(), b"new " + name.encode())
+        self.assertEqual(sorted(p.name for p in dest.iterdir()), sorted(staging.STAGED))  # No extra files.
+
+    def test_staging_replaces_a_destination_symlink_instead_of_writing_through_it(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source, dest, record = self.staging_fixture(root)
+            outside = root / "outside.txt"
+            outside.write_bytes(b"precious")
+            try:
+                os.symlink(outside, dest / staging.STAGED[0])
+            except OSError:
+                self.skipTest("this host cannot create symlinks")
+            self.assert_staged_cleanly(source, dest, record)
+            self.assertEqual(outside.read_bytes(), b"precious")
+
+    def test_staging_replaces_a_destination_hardlink_instead_of_writing_through_it(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source, dest, record = self.staging_fixture(root)
+            sibling = root / "sibling.txt"
+            sibling.write_bytes(b"sibling")
+            try:
+                os.link(sibling, dest / staging.STAGED[1])
+            except OSError:
+                self.skipTest("this host cannot create hardlinks")
+            self.assert_staged_cleanly(source, dest, record)
+            self.assertEqual(sibling.read_bytes(), b"sibling")
+
+    def test_a_link_planted_after_the_old_entry_is_removed_is_not_written_through(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source, dest, record = self.staging_fixture(root)
+            outside = root / "outside.txt"
+            outside.write_bytes(b"precious")
+            target = dest / staging.STAGED[0]
+            try:
+                os.symlink(outside, target)
+            except OSError:
+                self.skipTest("this host cannot create symlinks")
+            # Simulate a link that reappears after the removal: the exclusive create must refuse it.
+            with patch.object(Path, "unlink"), self.assertRaises(FileExistsError):
+                staging.copy_replacing(source / staging.STAGED[0], target)
+            self.assertEqual(outside.read_bytes(), b"precious")
+
+    def test_an_unreadable_source_leaves_the_existing_output_in_place(self):
+        with tempfile.TemporaryDirectory() as temp:
+            source, dest, record = self.staging_fixture(Path(temp))
+            target = dest / staging.STAGED[0]
+            target.write_bytes(b"working runtime")
+            real_open = Path.open
+
+            def deny_source(path, *args, **kwargs):
+                if path == source / staging.STAGED[0]:
+                    raise PermissionError("locked")
+                return real_open(path, *args, **kwargs)
+
+            with patch.object(Path, "open", deny_source), self.assertRaises(PermissionError):
+                staging.copy_replacing(source / staging.STAGED[0], target)
+            self.assertEqual(target.read_bytes(), b"working runtime")
+
+    def test_staging_refuses_a_directory_at_an_output_name_and_keeps_ordinary_overwrites(self):
+        with tempfile.TemporaryDirectory() as temp:
+            source, dest, record = self.staging_fixture(Path(temp))
+            (dest / staging.STAGED[0]).write_bytes(b"old")  # An ordinary previous output is replaced.
+            self.assert_staged_cleanly(source, dest, record)
+            (dest / staging.STAGED[1]).unlink()
+            (dest / staging.STAGED[1]).mkdir()
+            with self.assertRaises(OSError):
+                staging.stage(source, dest, record, shell_dir=source, link_dir=source)
+            self.assertTrue((dest / staging.STAGED[1]).is_dir())
+
     def test_missing_peer_is_rejected_before_existing_staging_is_modified(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
