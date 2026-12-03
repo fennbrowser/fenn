@@ -21,6 +21,15 @@ of snapshots.
 | `scripts/` | Bootstrap, build, packaging and staging scripts. |
 | `tests/` | Unit and contract tests. |
 
+## Documentation
+
+### Engine component
+
+- [Shell and engine processes](documentation/engine/shell-and-engine.md)
+- [Hosting Gecko content on Windows](documentation/engine/content-hosting.md)
+- [Message transport](documentation/engine/message-transport.md)
+- [Presentation publications](documentation/engine/publications.md)
+
 ## Building
 
 Building needs Windows 11 x64, Visual Studio with the C++ and Windows SDK
