@@ -16,6 +16,9 @@ as its own.
 - This project's own code (the native WinUI pane and shell core, scripts,
   branding files, configuration and tests) is licensed under the Mozilla Public
   License 2.0. See [LICENSE](LICENSE).
+- Documentation is licensed under Creative Commons Attribution 4.0 International
+  (CC BY 4.0). Code examples in the documentation are licensed under the
+  Mozilla Public License 2.0 (MPL-2.0).
 - The Windows App SDK that the native code builds against is Microsoft's, under
   its own license terms.
 - The blocked camera, microphone, notification and location artwork comes from
