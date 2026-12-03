@@ -29,7 +29,7 @@ class DevChecksTests(unittest.TestCase):
                 self.assertEqual(dev.run_checks("shell-core"), expected)
                 run.assert_called_once()
                 self.assertEqual(run.call_args.args[0], [
-                    "prepared-cargo", "test", "--offline", "--locked", "--manifest-path", "native/ShellCore/Cargo.toml"])
+                    "prepared-cargo", "test", "--workspace", "--offline", "--locked", "--manifest-path", "native/ShellCore/Cargo.toml"])
                 self.assertEqual(run.call_args.kwargs["env"]["CARGO_NET_OFFLINE"], "true")
 
     def test_bootstrap_stops_at_failed_phase_and_prints_tool_only_retry(self):

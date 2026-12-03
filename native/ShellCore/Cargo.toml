@@ -6,6 +6,10 @@ rust-version = "1.85"
 publish = false
 description = "Framework-independent shell logic for the native Firefox/WinUI shell: bounded request queue, drain scheduling, explicit outcomes, and an incremental tab presentation model."
 
+[workspace]
+members = ["shell-transport"]
+resolver = "2"
+
 [lib]
 name = "fenn_shell_core"
 crate-type = ["staticlib", "rlib"]
@@ -19,6 +23,7 @@ opt-level = 2
 debug = false
 
 [dependencies]
+shell-transport = { path = "shell-transport" }
 # Firefox's vendored copies (upstream/firefox/third_party/rust): offline, and the
 # same code the pinned Firefox ships. A Firefox rebase can move these versions;
 # then refresh the lock with `cargo update --offline`.

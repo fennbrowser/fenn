@@ -22,6 +22,11 @@
 //! Strings cross the boundary as UTF-16 (`u16`) because both sides already
 //! speak UTF-16 (`winrt::hstring`, `nsAString`), so nothing is transcoded.
 
+// Rust uses the workspace dependency. cbindgen reads the source-only modules
+// below in the original header order. The cfg_attr disables them in Rust
+// without passing a conditional declaration to cbindgen.
+pub use shell_transport::{frame, link, pipe, reconnect};
+
 pub mod address;
 pub mod address_interaction;
 pub mod address_publication;
@@ -32,6 +37,8 @@ pub mod color;
 pub mod command_menu;
 pub mod divergence;
 pub mod foreign_drag;
+#[cfg_attr(all(), cfg(any()))]
+#[path = "../shell-transport/src/frame.rs"]
 pub mod frame;
 pub mod group_drag;
 pub mod group_drop;
@@ -41,6 +48,8 @@ pub mod group_motion;
 pub mod group_surface;
 pub mod intent;
 pub mod layout_work;
+#[cfg_attr(all(), cfg(any()))]
+#[path = "../shell-transport/src/link.rs"]
 pub mod link;
 pub mod link_ffi;
 pub mod menu;
@@ -48,11 +57,15 @@ pub mod model;
 pub mod motion;
 pub mod page_input;
 pub mod pending;
+#[cfg_attr(all(), cfg(any()))]
+#[path = "../shell-transport/src/pipe.rs"]
 pub mod pipe;
 pub mod pipe_ffi;
 pub mod preview_publication;
 pub mod publication;
 pub mod queue;
+#[cfg_attr(all(), cfg(any()))]
+#[path = "../shell-transport/src/reconnect.rs"]
 pub mod reconnect;
 pub mod recorder;
 pub mod recovery;

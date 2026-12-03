@@ -132,7 +132,7 @@ def doctor(checks, tools, baseline):
 
 
 def test_shell_core(checks, cargo):
-    checks.run("ShellCore", [cargo, "test", "--offline", "--locked",
+    checks.run("ShellCore", [cargo, "test", "--workspace", "--offline", "--locked",
                              "--manifest-path", "native/ShellCore/Cargo.toml"],
                missing=None if cargo else "Cargo is missing; run the doctor.")
 

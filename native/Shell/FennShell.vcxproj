@@ -177,7 +177,8 @@
   <ItemGroup>
     <!-- Inputs for the incremental check below: cargo does its own dependency
          tracking, but MSBuild needs to know when to call it at all. -->
-    <ShellCoreSource Include="$(ShellCoreDir)Cargo.toml" />
+    <ShellCoreSource Include="$(ShellCoreDir)Cargo.toml;$(ShellCoreDir)Cargo.lock" />
+    <ShellCoreSource Include="$(ShellCoreDir)shell-transport\Cargo.toml;$(ShellCoreDir)shell-transport\src\**\*.rs" />
     <ShellCoreSource Include="$(ShellCoreDir)src\**\*.rs" />
   </ItemGroup>
   <Target Name="BuildShellCore" BeforeTargets="ClCompile" Inputs="@(ShellCoreSource)" Outputs="$(ShellCoreLib)">
@@ -186,7 +187,7 @@
     <!-- +crt-static so the staticlib uses the same CRT as this project's /MT
          objects. CARGO_TARGET_DIR keeps Rust output under build/ with every
          other build artifact, not inside the source tree. -->
-    <Exec Command="&quot;$(CargoExe)&quot; build --offline --locked $(ShellCoreCargoProfile) --target $(ShellCoreTriple)"
+    <Exec Command="&quot;$(CargoExe)&quot; build --offline --locked --package fenn-shell-core $(ShellCoreCargoProfile) --target $(ShellCoreTriple)"
           WorkingDirectory="$(ShellCoreDir)"
           EnvironmentVariables="CARGO_TARGET_DIR=$(ShellCoreTargetDir);RUSTFLAGS=-C target-feature=+crt-static" />
     <Error Condition="!Exists('$(ShellCoreLib)')" Text="cargo did not produce $(ShellCoreLib)." />
