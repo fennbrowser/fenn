@@ -1532,6 +1532,7 @@ pub struct ShellCore {
     toolbar_publication: crate::toolbar_publication::ToolbarPublication,
     preview_publication: crate::preview_publication::PreviewPublication,
     address_sections: crate::address_sections::AddressSections,
+    divergence: crate::divergence::Divergence,
     /// Identity of this core among every core in the process; transfers name it.
     endpoint: u64,
     snapshot: Option<SnapshotBuilder>,
@@ -1794,6 +1795,7 @@ pub unsafe extern "C" fn shell_core_create(limits: *const ShellCoreLimits) -> *m
         toolbar_publication: Default::default(),
         preview_publication: Default::default(),
         address_sections: Default::default(),
+        divergence: Default::default(),
         endpoint: NEXT_ENDPOINT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         snapshot: None,
         stats: Counters::default(),
@@ -2444,6 +2446,242 @@ unsafe fn envelope<'a>(raw: &ShellStripEnvelope) -> Option<crate::strip::Envelop
         group_glow_fade_out: flag(raw.group_glow_fade_out),
         rtl: flag(raw.rtl),
     })
+}
+
+/// DIP for a `fenn.winui.tabstrip.groupReach` name, the same mapping strip
+/// publications use. Lets a cached startup presentation place New Tab where
+/// Firefox's first publication will. Unknown names are rejected.
+///
+/// # Safety
+/// `name` must be readable for `len` values (null only for zero); `out` writable.
+#[no_mangle]
+pub unsafe extern "C" fn shell_core_strip_group_reach(
+    name: *const u16,
+    len: usize,
+    out: *mut f32,
+) -> ShellStatus {
+    let Some(out) = out.as_mut() else {
+        return ShellStatus::InvalidArgument;
+    };
+    let Some(name) = slice(name, len) else {
+        return ShellStatus::InvalidArgument;
+    };
+    match crate::strip::group_reach(name) {
+        Some(reach) => {
+            *out = reach;
+            ShellStatus::Ok
+        }
+        None => ShellStatus::Rejected,
+    }
+}
+
+/// Theme colour harmony (`crate::color`): pure, total functions over 8-bit
+/// sRGB with no core handle. Non-finite inputs yield some colour, never a
+/// panic. Results are opaque; alpha stays the caller's.
+#[no_mangle]
+pub extern "C" fn shell_core_color_rotate(
+    base: crate::color::ShellRgb,
+    degrees: f64,
+) -> crate::color::ShellRgb {
+    crate::color::rotate(base, degrees)
+}
+
+/// `a` moved toward `b` by `t` in OKLab.
+#[no_mangle]
+pub extern "C" fn shell_core_color_mix(
+    a: crate::color::ShellRgb,
+    b: crate::color::ShellRgb,
+    t: f64,
+) -> crate::color::ShellRgb {
+    crate::color::mix(a, b, t)
+}
+
+/// The colour as glow light for a light or dark theme.
+#[no_mangle]
+pub extern "C" fn shell_core_color_lift(
+    color: crate::color::ShellRgb,
+    dark: bool,
+) -> crate::color::ShellRgb {
+    crate::color::lift(color, dark)
+}
+
+/// Whether the colour is too close to grey to have a usable hue.
+#[no_mangle]
+pub extern "C" fn shell_core_color_neutral(color: crate::color::ShellRgb) -> bool {
+    crate::color::neutral(color)
+}
+
+/// A decoded command menu (`crate::command_menu`), owned by ShellCore. The
+/// host reads it through [`ShellCommandMenuView`] and releases it with
+/// `shell_core_command_menu_release`. Opaque to C.
+pub struct ShellCommandMenu {
+    _model: crate::command_menu::CommandMenu,
+    _items: Vec<ShellCommandMenuItem>,
+    view: ShellCommandMenuView,
+}
+
+/// One row of a decoded menu. Strings are UTF-16, not terminated, and live as
+/// long as the owning menu. A separator carries no other field. `role` is a
+/// `ShellCommandMenuRole`; only Tab Groups uses roles other than `Item`.
+/// `tooltip` and the image are Back/Forward's (no image: zero size, null
+/// pixels; pixels are `image_width * image_height * 4` bytes as published);
+/// `navigable` is History's.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct ShellCommandMenuItem {
+    pub role: u32,
+    pub separator: bool,
+    pub id: u32,
+    pub key: *const u16,
+    pub key_len: usize,
+    pub label: *const u16,
+    pub label_len: usize,
+    pub enabled: bool,
+    pub checked: bool,
+    pub checkable: bool,
+    pub tooltip: *const u16,
+    pub tooltip_len: usize,
+    pub navigable: bool,
+    pub image_width: u32,
+    pub image_height: u32,
+    pub image_pixels: *const u8,
+    pub image_pixels_len: usize,
+}
+
+/// A decoded command menu. `has_session` is false while Firefox describes no
+/// opening; then only `enabled`, `preserve_address` and `closed` are meaningful.
+/// `actions` are the enabled item IDs in order. Pointers live as long as the menu.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct ShellCommandMenuView {
+    pub enabled: bool,
+    pub preserve_address: bool,
+    pub has_closed: bool,
+    pub closed: u32,
+    pub has_session: bool,
+    pub session: u32,
+    pub revision: u32,
+    pub label: *const u16,
+    pub label_len: usize,
+    /// Tab Groups' empty-state heading and text; empty elsewhere.
+    pub empty_title: *const u16,
+    pub empty_title_len: usize,
+    pub empty_description: *const u16,
+    pub empty_description_len: usize,
+    pub items: *const ShellCommandMenuItem,
+    pub item_count: usize,
+    pub actions: *const u32,
+    pub action_count: usize,
+}
+
+impl ShellCommandMenu {
+    fn new(model: crate::command_menu::CommandMenu) -> Box<Self> {
+        let items: Vec<_> = model
+            .items
+            .iter()
+            .map(|item| ShellCommandMenuItem {
+                role: item.role as u32,
+                separator: item.separator,
+                id: item.id,
+                key: item.key.as_ptr(),
+                key_len: item.key.len(),
+                label: item.label.as_ptr(),
+                label_len: item.label.len(),
+                enabled: item.enabled,
+                checked: item.checked,
+                checkable: item.checkable,
+                tooltip: item.tooltip.as_ptr(),
+                tooltip_len: item.tooltip.len(),
+                navigable: item.navigable,
+                image_width: item.image.as_ref().map_or(0, |image| image.width),
+                image_height: item.image.as_ref().map_or(0, |image| image.height),
+                image_pixels: item
+                    .image
+                    .as_ref()
+                    .map_or(std::ptr::null(), |image| image.pixels.as_ptr()),
+                image_pixels_len: item.image.as_ref().map_or(0, |image| image.pixels.len()),
+            })
+            .collect();
+        // Heap buffers do not move with the struct, so the view stays valid.
+        let view = ShellCommandMenuView {
+            enabled: model.enabled,
+            preserve_address: model.preserve_address,
+            has_closed: model.closed.is_some(),
+            closed: model.closed.unwrap_or(0),
+            has_session: model.session.is_some(),
+            session: model.session.unwrap_or(0),
+            revision: model.revision,
+            label: model.label.as_ptr(),
+            label_len: model.label.len(),
+            empty_title: model.empty_title.as_ptr(),
+            empty_title_len: model.empty_title.len(),
+            empty_description: model.empty_description.as_ptr(),
+            empty_description_len: model.empty_description.len(),
+            items: items.as_ptr(),
+            item_count: items.len(),
+            actions: model.actions.as_ptr(),
+            action_count: model.actions.len(),
+        };
+        Box::new(Self {
+            _model: model,
+            _items: items,
+            view,
+        })
+    }
+}
+
+/// Decode and fully validate one toolbar menu description: the UTF-16 JSON
+/// object Firefox publishes for `kind` (a `ShellCommandMenuKind`), `{}` when
+/// absent. `Rejected` refuses the publication that carried it; `*out` is set
+/// only on `Ok`. No core handle: any thread may call this.
+///
+/// # Safety
+/// `json` must be readable for `len` units (or null with zero length) and
+/// `out` writable.
+#[no_mangle]
+pub unsafe extern "C" fn shell_core_command_menu_decode(
+    kind: u32,
+    json: *const u16,
+    len: usize,
+    out: *mut *mut ShellCommandMenu,
+) -> ShellStatus {
+    let (Some(kind), Some(text), false) = (
+        crate::command_menu::ShellCommandMenuKind::from_u32(kind),
+        slice(json, len),
+        out.is_null(),
+    ) else {
+        return ShellStatus::InvalidArgument;
+    };
+    match catch_unwind(AssertUnwindSafe(|| crate::command_menu::decode(kind, text))) {
+        Ok(Ok(model)) => {
+            *out = Box::into_raw(ShellCommandMenu::new(model));
+            ShellStatus::Ok
+        }
+        Ok(Err(())) => ShellStatus::Rejected,
+        Err(_) => ShellStatus::Panic,
+    }
+}
+
+/// The decoded contents; null for a null menu.
+///
+/// # Safety
+/// `menu` must be null or a live menu from `shell_core_command_menu_decode`.
+#[no_mangle]
+pub unsafe extern "C" fn shell_core_command_menu_view(
+    menu: *const ShellCommandMenu,
+) -> *const ShellCommandMenuView {
+    menu.as_ref().map_or(std::ptr::null(), |menu| &menu.view)
+}
+
+/// Release a decoded menu. Null is ignored.
+///
+/// # Safety
+/// `menu` must be null or a live menu, released once.
+#[no_mangle]
+pub unsafe extern "C" fn shell_core_command_menu_release(menu: *mut ShellCommandMenu) {
+    if !menu.is_null() {
+        drop(Box::from_raw(menu));
+    }
 }
 
 /// Validate a strip publication's envelope before the host stages anything.
@@ -12845,6 +13083,119 @@ pub unsafe extern "C" fn shell_core_chrome_layout(
 }
 
 #[cfg(test)]
+mod command_menu_ffi_tests {
+    use super::*;
+    fn units(text: &str) -> Vec<u16> {
+        text.encode_utf16().collect()
+    }
+    #[test]
+    fn decode_view_and_release() {
+        let text = units(
+            r#"{"enabled":true,"session":3,"revision":9,"label":"Menu","items":[{"separator":true},{"id":5,"key":"k","label":"Item","enabled":true,"checked":true,"checkable":true}]}"#,
+        );
+        let mut menu: *mut ShellCommandMenu = std::ptr::null_mut();
+        unsafe {
+            assert_eq!(
+                shell_core_command_menu_decode(1, text.as_ptr(), text.len(), &mut menu),
+                ShellStatus::Ok
+            );
+            let view = &*shell_core_command_menu_view(menu);
+            assert!(view.enabled && view.has_session && !view.has_closed);
+            assert_eq!(
+                (
+                    view.session,
+                    view.revision,
+                    view.item_count,
+                    view.action_count
+                ),
+                (3, 9, 2, 1)
+            );
+            assert_eq!(
+                std::slice::from_raw_parts(view.label, view.label_len),
+                units("Menu").as_slice()
+            );
+            let items = std::slice::from_raw_parts(view.items, view.item_count);
+            assert!(items[0].separator);
+            assert_eq!(
+                std::slice::from_raw_parts(items[1].key, items[1].key_len),
+                units("k").as_slice()
+            );
+            assert_eq!(*view.actions, 5);
+            shell_core_command_menu_release(menu);
+            shell_core_command_menu_release(std::ptr::null_mut());
+            assert!(shell_core_command_menu_view(std::ptr::null()).is_null());
+        }
+    }
+    #[test]
+    fn tab_group_roles_and_back_forward_images_cross_the_boundary() {
+        let groups = units(
+            r#"{"session":1,"revision":1,"label":"G","emptyTitle":"None","emptyDescription":"Make one","create":{"id":1,"key":"create","label":"Create","enabled":true},"items":[{"id":2,"key":"g","label":"Group","enabled":true,"context":[{"id":3,"key":"open","label":"Open","enabled":true}]}]}"#,
+        );
+        let pixels = units(
+            r#"{"session":1,"revision":1,"label":"B","items":[{"id":1,"key":"p","label":"Page","tooltip":"T","enabled":true,"checked":false,"checkable":false,"image":{"width":1,"height":1,"pixels":"01020304"}}]}"#,
+        );
+        let mut menu: *mut ShellCommandMenu = std::ptr::null_mut();
+        unsafe {
+            assert_eq!(
+                shell_core_command_menu_decode(6, groups.as_ptr(), groups.len(), &mut menu),
+                ShellStatus::Ok
+            );
+            let view = &*shell_core_command_menu_view(menu);
+            let roles: Vec<_> = std::slice::from_raw_parts(view.items, view.item_count)
+                .iter()
+                .map(|item| item.role)
+                .collect();
+            assert_eq!(roles, vec![1, 2, 3]);
+            assert_eq!(
+                std::slice::from_raw_parts(view.empty_title, view.empty_title_len),
+                units("None").as_slice()
+            );
+            shell_core_command_menu_release(menu);
+            assert_eq!(
+                shell_core_command_menu_decode(4, pixels.as_ptr(), pixels.len(), &mut menu),
+                ShellStatus::Ok
+            );
+            let item = &*(*shell_core_command_menu_view(menu)).items;
+            assert_eq!((item.image_width, item.image_height), (1, 1));
+            assert_eq!(
+                std::slice::from_raw_parts(item.image_pixels, item.image_pixels_len),
+                &[1, 2, 3, 4]
+            );
+            assert_eq!(
+                std::slice::from_raw_parts(item.tooltip, item.tooltip_len),
+                units("T").as_slice()
+            );
+            shell_core_command_menu_release(menu);
+        }
+    }
+    #[test]
+    fn refusals_leave_output_untouched() {
+        let bad = units(r#"{"enabled":"yes"}"#);
+        let sentinel = 0x10 as *mut ShellCommandMenu;
+        let mut menu = sentinel;
+        unsafe {
+            assert_eq!(
+                shell_core_command_menu_decode(1, bad.as_ptr(), bad.len(), &mut menu),
+                ShellStatus::Rejected
+            );
+            assert_eq!(
+                shell_core_command_menu_decode(9, bad.as_ptr(), bad.len(), &mut menu),
+                ShellStatus::InvalidArgument
+            );
+            assert_eq!(
+                shell_core_command_menu_decode(1, std::ptr::null(), 4, &mut menu),
+                ShellStatus::InvalidArgument
+            );
+            assert_eq!(
+                shell_core_command_menu_decode(1, bad.as_ptr(), bad.len(), std::ptr::null_mut()),
+                ShellStatus::InvalidArgument
+            );
+        }
+        assert_eq!(menu, sentinel);
+    }
+}
+
+#[cfg(test)]
 mod chrome_layout_ffi_tests {
     use super::*;
     use crate::chrome_layout::{ShellChromeLayout, ShellChromeLayoutInput};
@@ -13231,4 +13582,98 @@ mod startup_presentation_tests {
             shell_core_destroy(core);
         }
     }
+}
+
+// --- Divergence checks ---------------------------------------------------
+
+/// Build the digest of a shown or published strip: opaque tab IDs in order,
+/// the active tab, and (when `has_layout`) the group layout. Needs no core.
+///
+/// # Safety
+/// `tabs` has `tab_count` readable entries (or is null when zero), `slots` has
+/// `slot_count` (likewise), and `out` is writable.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn shell_core_strip_digest(
+    tab_revision: u32,
+    strip_revision: u32,
+    tabs: *const u32,
+    tab_count: usize,
+    selected: u32,
+    slots: *const ShellStripSlot,
+    slot_count: usize,
+    has_layout: bool,
+    out: *mut crate::divergence::ShellStripDigest,
+) -> ShellStatus {
+    if out.is_null()
+        || (tabs.is_null() && tab_count != 0)
+        || (slots.is_null() && slot_count != 0)
+        || tab_count > 20_000
+        || slot_count > 40_000
+    {
+        return ShellStatus::InvalidArgument;
+    }
+    let tabs = if tab_count == 0 {
+        &[][..]
+    } else {
+        std::slice::from_raw_parts(tabs, tab_count)
+    };
+    let slots = if slot_count == 0 {
+        &[][..]
+    } else {
+        std::slice::from_raw_parts(slots, slot_count)
+    };
+    *out = crate::divergence::ShellStripDigest::new(
+        tab_revision,
+        strip_revision,
+        tabs,
+        selected,
+        has_layout.then_some(slots),
+    );
+    ShellStatus::Ok
+}
+
+/// Compare Firefox's expected digest with the shown one. `outcome` receives a
+/// [`crate::divergence::ShellDivergenceOutcome`] and `mask` the
+/// `SHELL_DIVERGENCE_*` bits that differ.
+///
+/// # Safety
+/// See [`guard`]. `expected` and `shown` are readable; `outcome` and `mask`
+/// are writable.
+#[no_mangle]
+pub unsafe extern "C" fn shell_core_divergence_check(
+    core: *mut ShellCore,
+    expected: *const crate::divergence::ShellStripDigest,
+    shown: *const crate::divergence::ShellStripDigest,
+    busy: bool,
+    outcome: *mut u32,
+    mask: *mut u32,
+) -> ShellStatus {
+    guard(core, |core| {
+        if expected.is_null() || shown.is_null() || outcome.is_null() || mask.is_null() {
+            return ShellStatus::InvalidArgument;
+        }
+        let (result, bits) = core.divergence.check(&*expected, &*shown, busy);
+        *outcome = result as u32;
+        *mask = bits;
+        ShellStatus::Ok
+    })
+}
+
+/// This core's divergence check counters.
+///
+/// # Safety
+/// See [`guard`]. `out` must be writable.
+#[no_mangle]
+pub unsafe extern "C" fn shell_core_divergence_counts(
+    core: *mut ShellCore,
+    out: *mut crate::divergence::ShellDivergenceCounts,
+) -> ShellStatus {
+    guard(core, |core| {
+        if out.is_null() {
+            return ShellStatus::InvalidArgument;
+        }
+        *out = core.divergence.counts();
+        ShellStatus::Ok
+    })
 }

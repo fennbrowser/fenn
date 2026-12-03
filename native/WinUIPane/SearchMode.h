@@ -75,6 +75,14 @@ struct NativeSearchMode {
         if (dispatch) dispatch(action);
     }
 
+    // Before Firefox publishes modes, a cached engine icon is shown on an
+    // enabled-looking button with no flyout attached, so clicks do nothing.
+    bool startupLook{};
+    void StartupLook() {
+        startupLook = true;
+        button.Flyout(nullptr);
+        button.IsEnabled(true);
+    }
     void NewFlyout() {
         using namespace Microsoft::UI::Xaml;
         if (flyout.IsOpen()) flyout.Hide();
@@ -142,6 +150,7 @@ struct NativeSearchMode {
         }
         if (!snapshot.HasKey(L"modes") ||
             snapshot.GetNamedValue(L"modes").ValueType() == winrt::Windows::Data::Json::JsonValueType::Null) {
+            if (startupLook) return;
             button.IsEnabled(false);
             exit.Visibility(Visibility::Collapsed);
             if (flyout.IsOpen()) flyout.Hide();
@@ -215,6 +224,10 @@ struct NativeSearchMode {
         exit.Visibility(visible && snapshot.GetNamedBoolean(L"modeExitVisible", modes.GetNamedBoolean(L"active"))
                             ? Visibility::Visible
                             : Visibility::Collapsed);
+        if (startupLook) {
+            startupLook = false;
+            button.Flyout(flyout);
+        }
         button.IsEnabled(true);
         const double nextApplied = modes.GetNamedNumber(L"applied", 0);
         if (applied != nextApplied) {
@@ -240,7 +253,7 @@ struct NativeSearchMode {
         // In a browser Window, after the flyout closed with the pointer resting on the button (no
         // PointerExited since), WinUI ignores the DropDownButton's own opening: Click fires and
         // nothing opens. Open it then, unless the flyout was open when this press began (the press
-        // that closes it). See the implementation lessons.
+        // that closes it).
         button.AddHandler(UIElement::PointerPressedEvent(),
                           winrt::box_value(Microsoft::UI::Xaml::Input::PointerEventHandler(
                               [this, alive = std::weak_ptr<int>(lifetime)](auto const&, auto const&) {

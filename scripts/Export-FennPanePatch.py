@@ -1,7 +1,8 @@
-"""Export Fenn's single Firefox patch against the pinned base, using a disposable index."""
+"""Export Fenn's ordered Firefox patch series against the pinned base, using a disposable index."""
 from pathlib import Path
 import os
 import json
+import runpy
 import subprocess
 import tempfile
 
@@ -47,7 +48,20 @@ TRACKED += ["netwerk/protocol/http/HttpChannelParams.ipdlh", "netwerk/protocol/h
 TRACKED += ["widget/InitData.h", "xpfe/appshell/nsAppShellService.cpp",
             "toolkit/components/windowwatcher/nsWindowWatcher.cpp"]
 
+ENGINE_PREFIXES = ('widget/', 'gfx/', 'dom/ipc/', 'mozglue/misc/')
+ENGINE_PATHS = {
+    "accessible/base/FocusManager.cpp",
+    "accessible/base/FocusManager.h",
+    "accessible/windows/msaa/Platform.cpp",
+    "toolkit/xre/nsAppRunner.cpp",
+    "xpfe/appshell/AppWindow.cpp",
+}
+
+
 CONTEXT_LINES = 1
+# Keep the existing index header width. Git's dynamic default depends on the
+# object count and differs between a shallow bootstrap and a full checkout.
+OBJECT_ABBREVIATION = "--abbrev=12"
 
 
 def git(*args, **kwargs):
@@ -100,20 +114,41 @@ if __name__ == "__main__":
     if (ROOT / "bridge/WinUIPaneApi.h").read_bytes() != (CHECKOUT / ADDED[-1]).read_bytes():
         raise SystemExit("The canonical and Firefox pane ABI headers differ")
     check_export_scope()
+    names = runpy.run_path(str(ROOT / "scripts/Bootstrap-Firefox.py"))["PATCHES"]
+    destinations = [ROOT / "patches" / name for name in names]
+    engine = {path for path in (*TRACKED, *ADDED)
+              if path.startswith(ENGINE_PREFIXES) or path in ENGINE_PATHS}
     with tempfile.TemporaryDirectory(prefix="pane-index-", dir=ROOT / "artifacts") as temporary:
         env = dict(os.environ, GIT_INDEX_FILE=str(Path(temporary) / "index"))
         git("read-tree", BASE, env=env)
-        # One context line keeps a hunk from failing on churn two or three lines away;
-        # `git apply` places it by line number and the checks below confirm it.
-        patch = git("diff", "--binary", f"-U{CONTEXT_LINES}", "--", *TRACKED, env=env)
-        for path in ADDED:
-            result = subprocess.run(["git", "diff", "--no-index", "--binary", "--", "/dev/null", path],
-                                    cwd=CHECKOUT, stdout=subprocess.PIPE)
-            if result.returncode != 1:
-                raise SystemExit(f"Could not export {path}")
-            patch += result.stdout
-        git("apply", "--cached", "--check", "-", input=patch, env=env)
-    destination = ROOT / "patches/0001-fenn-winui-pane.patch"
-    destination.write_bytes(patch)
-    git("apply", "--reverse", "--check", str(destination))
-    print(f"Exported, forward-checked against the pinned base, and reverse-checked {destination}")
+        exported = []
+        for destination, paths in zip(destinations, (engine, set(TRACKED + ADDED) - engine), strict=True):
+            # One context line keeps hunks from failing on nearby upstream churn.
+            tracked = [path for path in TRACKED if path in paths]
+            patch = git("diff", "--binary", OBJECT_ABBREVIATION, f"-U{CONTEXT_LINES}", "--", *tracked, env=env)
+            for path in ADDED:
+                if path not in paths:
+                    continue
+                result = subprocess.run(["git", "diff", "--no-index", "--binary", OBJECT_ABBREVIATION,
+                                         "--", "/dev/null", path],
+                                        cwd=CHECKOUT, stdout=subprocess.PIPE)
+                if result.returncode != 1:
+                    raise SystemExit(f"Could not export {path}")
+                patch += result.stdout
+            candidate = Path(temporary) / destination.name
+            candidate.write_bytes(patch)
+            git("apply", "--cached", str(candidate), env=env)
+            exported.append(candidate)
+        for candidate in reversed(exported):
+            git("apply", "--cached", "--reverse", str(candidate), env=env)
+        git("diff", "--cached", "--exit-code", BASE, env=env)
+        # Stage the actual source in the throwaway index before reverse-checking
+        # it, including additions that may still be untracked in the real index.
+        git("add", "--all", "--", *TRACKED, *ADDED, env=env)
+        for candidate in reversed(exported):
+            git("apply", "--cached", "--reverse", str(candidate), env=env)
+        git("diff", "--cached", "--exit-code", BASE, env=env)
+        for destination, candidate in zip(destinations, exported, strict=True):
+            destination.write_bytes(candidate.read_bytes())
+            print(f"Exported {destination.name}")
+    print("Checked forward application and exact reverse restoration of the ordered series.")

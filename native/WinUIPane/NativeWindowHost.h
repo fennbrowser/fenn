@@ -6,6 +6,7 @@
 #include <uiautomation.h>
 #pragma comment(lib, "uiautomationcore.lib")
 #include "shell_core.h"
+#include "../EngineLink/Diagnostics.h"
 #include "NativePageWindow.h"
 
 // The HWND is native-owned; nsWindow remains the logical browser adapter, on its own hidden
@@ -25,13 +26,14 @@ inline UINT CloseMessage() {
 }
 // Set on the host HWND while the local startup editor owns keyboard focus (before Firefox has
 // adopted it). Gecko's own startup focus changes must not take focus from a field the user is
-// typing into; see the native interactive startup plan (input loss during adoption).
+// typing into during adoption.
 inline constexpr wchar_t EditorOwnedProperty[] = L"Fenn.NativeStartupEditorOwned";
 inline UINT RestoreEditorFocusMessage() {
     static UINT message = RegisterWindowMessageW(L"Fenn.NativeWindowHost.RestoreEditorFocus.v1");
     return message;
 }
 inline void FocusTrace(const char* event, uintptr_t detail = 0) {
+    FennDiagnostics::Note(event, detail);
     static const bool enabled = GetEnvironmentVariableW(L"FENN_PANE_DIAGNOSTICS", nullptr, 0) != 0;
     if (enabled)
         fprintf(stderr, "FennFocus ms=%lld event=%s detail=%llu\n",
@@ -70,6 +72,12 @@ inline UINT TaskbarButtonCreatedMessage() {
 }
 inline UINT EndpointGeometryMessage() {
     static UINT message = RegisterWindowMessageW(L"Fenn.NativeWindowHost.EndpointGeometry.v1");
+    return message;
+}
+// Native chrome was pressed at the screen point in lParam. Gecko rolls up its popups as stock does
+// for a press on its own chrome; page presses reach it as mouse messages instead.
+inline UINT ChromePressMessage() {
+    static UINT message = RegisterWindowMessageW(L"Fenn.NativeWindowHost.ChromePress.v1");
     return message;
 }
 // Page input arrives on a child window that covers the client area below the chrome's XAML, so
@@ -125,6 +133,12 @@ struct Context {
 };
 inline Context* Get(HWND hwnd) {
     return static_cast<Context*>(GetPropW(hwnd, Property));
+}
+inline void ReportChromePress(HWND hwnd, POINT screen) {
+    FennDiagnostics::Note("chrome-press", reinterpret_cast<uintptr_t>(hwnd),
+                          uint64_t(uint32_t(screen.x)) << 32 | uint32_t(screen.y));
+    if (auto* host = Get(hwnd); host && host->endpoint)
+        PostMessageW(host->endpoint, ChromePressMessage(), 0, MAKELPARAM(screen.x, screen.y));
 }
 // The Window's system backdrop is the persistent surround. This inner page
 // backing is present before Gecko and follows the same native slot allocation.
@@ -357,6 +371,9 @@ inline LRESULT CALLBACK Base(HWND hwnd, UINT message, WPARAM w, LPARAM l) {
         if (PageReported && host->page == reinterpret_cast<HWND>(l)) PageReported(hwnd, host->page, w);
         return 0;
     }
+    // The title bar, outside XAML's input. NativeWindowDrag reports the caption presses it holds.
+    if (message == WM_NCLBUTTONDOWN || message == WM_NCRBUTTONDOWN || message == WM_NCMBUTTONDOWN)
+        ReportChromePress(hwnd, {GET_X_LPARAM(l), GET_Y_LPARAM(l)});
     if (message == PageMessage()) {
         if (l && RemoteEnginePid) {
             DWORD pid{};
@@ -566,6 +583,20 @@ inline HRESULT Attach(HWND hwnd, winrt::Microsoft::UI::Xaml::Window const& windo
             RemovePropW(hwnd, Property);
             return E_FAIL;
         }
+        // Every press on the chrome, including those its controls handle. Flyouts are separate
+        // roots, and the page child takes page presses.
+        root.AddHandler(winrt::Microsoft::UI::Xaml::UIElement::PointerPressedEvent(),
+                        winrt::box_value(winrt::Microsoft::UI::Xaml::Input::PointerEventHandler(
+                            [hwnd](auto const&, winrt::Microsoft::UI::Xaml::Input::PointerRoutedEventArgs const& args) {
+                                auto* host = Get(hwnd);
+                                if (!host || !host->root.XamlRoot()) return;
+                                const auto position = args.GetCurrentPoint(nullptr).Position();
+                                const double scale = host->root.XamlRoot().RasterizationScale();
+                                POINT point{static_cast<LONG>(position.X * scale),
+                                            static_cast<LONG>(position.Y * scale)};
+                                if (ClientToScreen(host->bridge, &point)) ReportChromePress(hwnd, point);
+                            })),
+                        true);
         host.release();
         return S_OK;
     } catch (...) {
@@ -711,6 +742,43 @@ inline HRESULT ResolveEndpointClose(HWND hwnd, uint64_t generation, uint64_t req
 inline HRESULT CancelEndpointClose(HWND hwnd, uint64_t generation, uint64_t request) noexcept {
     return ResolveEndpointClose(hwnd, generation, request, false);
 }
+// Shows a shell window for an activating show command, without leaving it
+// active-looking while it is not foreground. When Windows' foreground lock
+// refuses activation (for example Restart Manager's relaunch after an update,
+// which starts outside the user's process ancestry), an activating ShowWindow
+// still activates the window within its own thread: WinUI draws it active,
+// but it stays below the foreground application and receives no keys. When
+// this process may not set the foreground (AllowSetForegroundWindow for itself
+// fails then, without side effects), show the window inactive and flash its
+// taskbar button instead; a refused SetForegroundWindow would also activate it
+// within the thread. The user's click then activates it fully.
+inline constexpr wchar_t ForegroundRefusedProperty[] = L"Fenn.ShowForegroundRefused";
+inline void ShowRequestingForeground(HWND hwnd, int command) noexcept {
+    const bool activating = command == SW_SHOWNORMAL || command == SW_SHOWMAXIMIZED || command == SW_SHOW ||
+                            command == SW_RESTORE || command == SW_SHOWDEFAULT;
+    if (!activating || GetForegroundWindow() == hwnd || AllowSetForegroundWindow(GetCurrentProcessId())) {
+        ShowWindow(hwnd, command);
+        return;
+    }
+    // Read by the packaged-update probe to tell this path from a later activation.
+    SetPropW(hwnd, ForegroundRefusedProperty, reinterpret_cast<HANDLE>(1));
+    FocusTrace("show-foreground-refused", reinterpret_cast<uintptr_t>(GetForegroundWindow()));
+    if (command == SW_SHOWMAXIMIZED) {
+        // ShowWindow and SetWindowPlacement both activate a maximized window;
+        // WS_EX_NOACTIVATE suppresses that for this placement only.
+        WINDOWPLACEMENT placement{sizeof(placement)};
+        GetWindowPlacement(hwnd, &placement);
+        placement.showCmd = SW_SHOWMAXIMIZED;
+        const auto style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | WS_EX_NOACTIVATE);
+        SetWindowPlacement(hwnd, &placement);
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style);
+    } else {
+        ShowWindow(hwnd, command == SW_SHOW ? SW_SHOWNA : SW_SHOWNOACTIVATE);
+    }
+    FLASHWINFO flash{sizeof(flash), hwnd, FLASHW_TRAY | FLASHW_TIMERNOFG, 0, 0};
+    FlashWindowEx(&flash);
+}
 // Gecko asked for this on its proxy window. Applied here, where the shell lives, so Gecko never
 // waits for this thread; the proxy follows once the shell reports its new state.
 // Without report, the caller tells the endpoint itself once the request counts as applied there:
@@ -736,7 +804,7 @@ inline HRESULT ApplyWindowRequest(HWND hwnd, const WinUIPaneWindowRequest& reque
                 break;
             }
             case WinUIPaneWindowShow:
-                ShowWindow(hwnd, static_cast<int>(request.value));
+                ShowRequestingForeground(hwnd, static_cast<int>(request.value));
                 break;
             case WinUIPaneWindowStyle: {
                 const LONG_PTR current = GetWindowLongPtrW(hwnd, GWL_STYLE);

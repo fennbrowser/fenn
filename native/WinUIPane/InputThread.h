@@ -4,7 +4,7 @@
 #include <map>
 #include <thread>
 
-// The engine's page input thread (M5c; the native shell process design).
+// The engine's page input thread.
 //
 // It owns each browser window's page input child: mouse, keys, touch, pen, capture, cursor, the
 // page's TSF store and its UIA root. The child is still a child of the shell window, below the

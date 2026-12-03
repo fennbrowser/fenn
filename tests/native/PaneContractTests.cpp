@@ -149,6 +149,8 @@ static void WithTab(HWND hwnd, const wchar_t* id, const wchar_t* title, bool sel
         Pump();
         Sleep(10);
     }
+    const DWORD pumpThread = GetCurrentThreadId();
+    std::atomic<unsigned> pumpPasses{};
     std::atomic<bool> done = false;
     std::thread client([&] {
         Require(SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED)), "UIA apartment");
@@ -158,7 +160,32 @@ static void WithTab(HWND hwnd, const wchar_t* id, const wchar_t* title, bool sel
                                                IID_PPV_ARGS(&automation))),
                     "UIA client");
             ComPtr<IUIAutomationElement> root;
-            Require(SUCCEEDED(automation->ElementFromHandle(hwnd, &root)), "UIA host");
+            const auto started = GetTickCount64();
+            HRESULT rootResult;
+            for (unsigned attempt = 1;; ++attempt) {
+                const auto before = pumpPasses.load();
+                rootResult = automation->ElementFromHandle(hwnd, root.ReleaseAndGetAddressOf());
+                const auto elapsed = GetTickCount64() - started;
+                fwprintf(stderr, L"UIA root attempt=%u hr=0x%08lX elapsedMs=%llu pumpPasses=%u\n", attempt,
+                         static_cast<unsigned long>(rootResult), elapsed, pumpPasses.load() - before);
+                if (SUCCEEDED(rootResult)) break;
+                const BOOL valid = IsWindow(hwnd);
+                DWORD ownerProcess{};
+                const DWORD ownerThread = GetWindowThreadProcessId(hwnd, &ownerProcess);
+                fwprintf(stderr,
+                         L"UIA ElementFromHandle failed: hr=0x%08lX hwnd=%p IsWindow=%d ownerPid=%lu ownerTid=%lu "
+                         L"fixturePid=%lu pumpTid=%lu clientTid=%lu\n",
+                         static_cast<unsigned long>(rootResult), static_cast<void*>(hwnd), valid, ownerProcess,
+                         ownerThread, GetCurrentProcessId(), pumpThread, GetCurrentThreadId());
+                // A transient provider timeout can occur while the window is live. Require
+                // the owning STA to dispatch a synchronous message before a second lookup.
+                DWORD_PTR reply{};
+                if (rootResult != UIA_E_TIMEOUT || attempt != 1 || !valid || ownerThread != pumpThread ||
+                    ownerProcess != GetCurrentProcessId() ||
+                    !SendMessageTimeoutW(hwnd, WM_NULL, 0, 0, SMTO_BLOCK | SMTO_ABORTIFHUNG, 250, &reply))
+                    break;
+            }
+            Require(SUCCEEDED(rootResult) && root.Get(), "UIA host");
             bool newTab = wcscmp(id, L"FennStripNewTab") == 0;
             VARIANT value{};
             value.vt = VT_BSTR;
@@ -225,6 +252,12 @@ static void WithTab(HWND hwnd, const wchar_t* id, const wchar_t* title, bool sel
                         "native selection accessibility pattern");
                 BOOL selected{};
                 Require(SUCCEEDED(pattern->get_CurrentIsSelected(&selected)), "accessible selection state");
+                if (close) {
+                    BOOL focused{};
+                    Require(SUCCEEDED(item->get_CurrentHasKeyboardFocus(&focused)), "accessible close target focus");
+                    fwprintf(stderr, L"UIA close target selected=%d focused=%d\n", selected, focused);
+                    Require(selected && focused, "selected close target owns keyboard focus");
+                }
             }
             if (close || newTab) {
                 VARIANT buttonValue{};
@@ -237,11 +270,12 @@ static void WithTab(HWND hwnd, const wchar_t* id, const wchar_t* title, bool sel
                 ComPtr<IUIAutomationElement> button;
                 if (newTab)
                     button = item;
-                else
-                    // TabView shows a tab's stock close button while the tab is
-                    // selected or hovered, so callers close the selected tab.
-                    Require(SUCCEEDED(item->FindFirst(TreeScope_Descendants, buttonType.Get(), &button)) && button,
-                            "native close button exposed to accessibility");
+                else {
+                    auto buttonHr = item->FindFirst(TreeScope_Descendants, buttonType.Get(), &button);
+                    if (FAILED(buttonHr) || !button)
+                        fwprintf(stderr, L"UIA close lookup hr=0x%08X found=%d\n", unsigned(buttonHr), !!button);
+                    Require(SUCCEEDED(buttonHr) && button, "native close button exposed to accessibility");
+                }
                 BSTR label{};
                 auto nameHr = button->get_CurrentName(&label);
                 fwprintf(stderr, L"UIA button label=%s\n", label ? label : L"<null>");
@@ -286,6 +320,7 @@ static void WithTab(HWND hwnd, const wchar_t* id, const wchar_t* title, bool sel
     auto deadline = GetTickCount64() + 15000;
     while (!done && GetTickCount64() < deadline) {
         Pump();
+        ++pumpPasses;
         MsgWaitForMultipleObjects(0, nullptr, FALSE, 10, QS_ALLINPUT);
     }
     Require(done, "UIA completed without deadlocking XAML");
@@ -300,13 +335,9 @@ static void WithTab(HWND hwnd, const wchar_t* id, const wchar_t* title, bool sel
 // before that; whether the row then realizes is a separate question. Both
 // stages need the same bounded allowance: hide/show can leave the TabView live
 // while its replacement row still awaits the slow Loaded transition.
-// Measured on this machine with
-// `PaneContractTests.exe ... --inspect`: the process's first island goes live
-// 78-125ms after creation, a later island 359-625ms, and rarely -- about one
-// long-running process in six -- 9.7-13.4s, with every observable state
-// (IsHostVisible, the child window's visibility, its region) identical in the
-// fast and slow cases. Covering both conditions with one ~5s budget is what
-// turned that outlier into an intermittent failure blamed on hide/show.
+// A rare, much slower startup can leave the same visible host, child window
+// and region state as a fast startup. Give each wait enough time for that
+// case so a slow load is not reported as an intermittent hide/show failure.
 static constexpr ULONGLONG LiveTreeTimeoutMs = 30000;
 static void AwaitLiveTree(winrt::Microsoft::UI::Xaml::FrameworkElement const& element) {
     auto started = GetTickCount64();
@@ -3606,8 +3637,11 @@ static void CheckInlineGroups(HMODULE module, WinUIPaneApi& api, HWND host, bool
         Sleep(10);
     }
     MenuPublish(api, host, MenuState({41, 42}).Stringify().c_str());
+    // Firefox defaults the group reach to none, and every full (base 0)
+    // snapshot resets strip options to that default. This fixture's geometry
+    // assumes the large 5-DIP reach, so each full snapshot below pins it.
     auto full =
-        LR"({"version":2,"publishOnly":true,"strip":{"version":2,"base":0,"revision":1,"rtl":false,"groupsLabel":"Groups","groups":[{"id":7,"name":"Research","label":"Collapse Research","collapsed":false,"color":4281558681},{"id":9,"name":"Empty","label":"Expand Empty","collapsed":true}],"rows":[{"id":41,"detail":"","flags":0},{"id":42,"detail":"","flags":0}],"layout":[{"group":0,"tab":41},{"group":7,"tab":0},{"group":7,"tab":42},{"group":9,"tab":0}]}})";
+        LR"({"version":2,"publishOnly":true,"strip":{"version":2,"base":0,"revision":1,"rtl":false,"groupReach":"large","groupsLabel":"Groups","groups":[{"id":7,"name":"Research","label":"Collapse Research","collapsed":false,"color":4281558681},{"id":9,"name":"Empty","label":"Expand Empty","collapsed":true}],"rows":[{"id":41,"detail":"","flags":0},{"id":42,"detail":"","flags":0}],"layout":[{"group":0,"tab":41},{"group":7,"tab":0},{"group":7,"tab":42},{"group":9,"tab":0}]}})";
     MenuPublish(api, host, full);
     WinUITab tabs[]{{41, L"Home"}, {42, L"Research page"}};
     uint32_t selected{};
@@ -3998,7 +4032,7 @@ static void CheckInlineGroups(HMODULE module, WinUIPaneApi& api, HWND host, bool
             fflush(stdout);
             Require(std::abs(groupLeft - (groupHeader.X - 5)) < .5f &&
                         std::abs(emptyRight - (nextHeader.X + nextHeader.Width + 5)) < .5f,
-                    "group surfaces extend the default 5 DIP past their outer members");
+                    "group surfaces extend the pinned large 5 DIP past their outer members");
             Require(emptyLeft - groupRight >= 1 - .01f && emptyLeft < nextHeader.X && groupRight > nextHeader.X - 4,
                     "neighboring group surfaces share the gap without overlapping");
         }
@@ -4161,6 +4195,7 @@ static void CheckInlineGroups(HMODULE module, WinUIPaneApi& api, HWND host, bool
         auto strip = publication.GetNamedObject(L"strip");
         strip.SetNamedValue(L"base", winrt::Windows::Data::Json::JsonValue::CreateNumberValue(0));
         strip.SetNamedValue(L"groupsLabel", winrt::Windows::Data::Json::JsonValue::CreateStringValue(L"Groups"));
+        strip.SetNamedValue(L"groupReach", winrt::Windows::Data::Json::JsonValue::CreateStringValue(L"large"));
         strip.SetNamedValue(L"revision", winrt::Windows::Data::Json::JsonValue::CreateNumberValue(revision));
         MenuPublish(api, host, publication.Stringify().c_str());
         WinUITab ordered[]{{reversed ? 42u : 41u, L"One"}, {reversed ? 41u : 42u, L"Two"}};
@@ -4193,7 +4228,7 @@ static void CheckInlineGroups(HMODULE module, WinUIPaneApi& api, HWND host, bool
         Require(entryMotion != nullptr, "entry motion inspector exists");
         auto motionState = [&](uint32_t revision, bool collapsed) {
             auto state = winrt::Windows::Data::Json::JsonObject::Parse(
-                LR"({"version":2,"publishOnly":true,"strip":{"version":2,"base":0,"revision":9,"rtl":false,"groupsLabel":"Groups","groups":[{"id":7,"name":"Research","label":"Research","collapsed":false}],"rows":[{"id":41,"detail":"","flags":0},{"id":42,"detail":"","flags":0}],"layout":[{"group":7,"tab":0},{"group":7,"tab":41},{"group":7,"tab":42}]}})");
+                LR"({"version":2,"publishOnly":true,"strip":{"version":2,"base":0,"revision":9,"rtl":false,"groupReach":"large","groupsLabel":"Groups","groups":[{"id":7,"name":"Research","label":"Research","collapsed":false}],"rows":[{"id":41,"detail":"","flags":0},{"id":42,"detail":"","flags":0}],"layout":[{"group":7,"tab":0},{"group":7,"tab":41},{"group":7,"tab":42}]}})");
             auto strip = state.GetNamedObject(L"strip");
             strip.SetNamedValue(L"revision", winrt::Windows::Data::Json::JsonValue::CreateNumberValue(revision));
             if (collapsed) {
@@ -4299,13 +4334,13 @@ static void CheckInlineGroups(HMODULE module, WinUIPaneApi& api, HWND host, bool
         // animation must survive that transient Unloaded/Loaded pair.
         MenuPublish(
             api, host,
-            LR"({"version":2,"publishOnly":true,"strip":{"version":2,"base":0,"revision":14,"rtl":false,"groupsLabel":"Groups","groups":[{"id":7,"name":"Research","headerText":"Research","label":"Research","collapsed":false}],"rows":[{"id":41,"detail":"","flags":0},{"id":42,"detail":"","flags":0}],"layout":[{"group":7,"tab":0},{"group":7,"tab":41},{"group":0,"tab":42}]}})");
+            LR"({"version":2,"publishOnly":true,"strip":{"version":2,"base":0,"revision":14,"rtl":false,"groupReach":"large","groupsLabel":"Groups","groups":[{"id":7,"name":"Research","headerText":"Research","label":"Research","collapsed":false}],"rows":[{"id":41,"detail":"","flags":0},{"id":42,"detail":"","flags":0}],"layout":[{"group":7,"tab":0},{"group":7,"tab":41},{"group":0,"tab":42}]}})");
         Require(SUCCEEDED(api.syncTabs(host, tabs, 2, 42, NextTabRevision(), &selected)),
                 "prepare empty-group rotation fixture");
         settle();
         MenuPublish(
             api, host,
-            LR"({"version":2,"publishOnly":true,"strip":{"version":2,"base":0,"revision":15,"rtl":false,"groupsLabel":"Groups","groups":[{"id":7,"name":"Research","headerText":"Research","label":"Research","collapsed":true}],"rows":[{"id":42,"detail":"","flags":0}],"layout":[{"group":7,"tab":0},{"group":0,"tab":42}]}})");
+            LR"({"version":2,"publishOnly":true,"strip":{"version":2,"base":0,"revision":15,"rtl":false,"groupReach":"large","groupsLabel":"Groups","groups":[{"id":7,"name":"Research","headerText":"Research","label":"Research","collapsed":true}],"rows":[{"id":42,"detail":"","flags":0}],"layout":[{"group":7,"tab":0},{"group":0,"tab":42}]}})");
         Require(SUCCEEDED(api.syncTabs(host, tabs + 1, 1, 42, NextTabRevision(), &selected)),
                 "collapse every group member");
         turned = false;
@@ -4486,8 +4521,8 @@ static void CheckInlineGroups(HMODULE module, WinUIPaneApi& api, HWND host, bool
         Require(faceFill.ColorStops().GetAt(0).Color().A == 255 && faceFill.ColorStops().GetAt(2).Color().A == 24,
                 "deselection restores the retained face's inactive lighting");
         Require(selectedEdge.ColorStops().GetAt(1).Color().A == 180, "deselection restores the bottom edge reflection");
-        // A lone group reaches 5 DIP (the default large reach) past its
-        // outer members on both sides.
+        // A lone group reaches 5 DIP (the large reach this fixture pins) past
+        // its outer members on both sides.
         Require(std::abs(groupVisual.Offset().x - (hr.X - 5)) < 1 &&
                     std::abs(groupVisual.Size().x - (br.X + br.Width - hr.X + 10)) < 1 &&
                     std::abs(containerVisual.Size().x - ar.Width) < 1,
@@ -4904,7 +4939,7 @@ static void CheckInlineGroups(HMODULE module, WinUIPaneApi& api, HWND host, bool
             // widths are not sampled.
             auto lastGroup = [&](uint32_t revision, bool withNewTab) {
                 auto state = winrt::Windows::Data::Json::JsonObject::Parse(
-                    LR"({"version":2,"publishOnly":true,"strip":{"version":2,"base":0,"revision":0,"rtl":false,"groupsLabel":"Groups","groupGlow":true,"groupHalo":true,"groups":[{"id":7,"name":"Research","label":"Research","collapsed":false,"color":4281558681}],"rows":[{"id":41,"detail":"","flags":0},{"id":42,"detail":"","flags":0},{"id":43,"detail":"","flags":0}],"layout":[{"group":0,"tab":41},{"group":7,"tab":0},{"group":7,"tab":42},{"group":0,"tab":43}]}})");
+                    LR"({"version":2,"publishOnly":true,"strip":{"version":2,"base":0,"revision":0,"rtl":false,"groupReach":"large","groupsLabel":"Groups","groupGlow":true,"groupHalo":true,"groups":[{"id":7,"name":"Research","label":"Research","collapsed":false,"color":4281558681}],"rows":[{"id":41,"detail":"","flags":0},{"id":42,"detail":"","flags":0},{"id":43,"detail":"","flags":0}],"layout":[{"group":0,"tab":41},{"group":7,"tab":0},{"group":7,"tab":42},{"group":0,"tab":43}]}})");
                 auto strip = state.GetNamedObject(L"strip");
                 strip.SetNamedValue(L"revision", winrt::Windows::Data::Json::JsonValue::CreateNumberValue(revision));
                 if (!withNewTab) {
@@ -5061,7 +5096,7 @@ static void CheckInlineGroups(HMODULE module, WinUIPaneApi& api, HWND host, bool
                     const double leftBefore = left();
                     Require(!std::isnan(leftBefore), "the lit group has an outline before the close");
                     auto state = winrt::Windows::Data::Json::JsonObject::Parse(
-                        LR"({"version":2,"publishOnly":true,"strip":{"version":2,"base":0,"revision":0,"rtl":false,"groupsLabel":"Groups","groupGlow":true,"groupHalo":true,"groups":[{"id":7,"name":"Research","label":"Research","collapsed":false,"color":4281558681}],"rows":[{"id":42,"detail":"","flags":0},{"id":43,"detail":"","flags":0}],"layout":[{"group":7,"tab":0},{"group":7,"tab":42},{"group":0,"tab":43}]}})");
+                        LR"({"version":2,"publishOnly":true,"strip":{"version":2,"base":0,"revision":0,"rtl":false,"groupReach":"large","groupsLabel":"Groups","groupGlow":true,"groupHalo":true,"groups":[{"id":7,"name":"Research","label":"Research","collapsed":false,"color":4281558681}],"rows":[{"id":42,"detail":"","flags":0},{"id":43,"detail":"","flags":0}],"layout":[{"group":7,"tab":0},{"group":7,"tab":42},{"group":0,"tab":43}]}})");
                     state.GetNamedObject(L"strip").SetNamedValue(
                         L"revision", winrt::Windows::Data::Json::JsonValue::CreateNumberValue(revision++));
                     MenuPublish(api, host, state.Stringify().c_str());
@@ -5118,7 +5153,8 @@ static void CheckInlineGroups(HMODULE module, WinUIPaneApi& api, HWND host, bool
                 const auto at = groupHeader.TransformToVisual(root).TransformPoint({0, 0});
                 return at.X - float(Controls::Canvas::GetLeft(reachSurface()));
             };
-            Require(std::abs(reachOf() - 5) < .1f, "large group reach is the default");
+            // Firefox defaults to none; this fixture pins large in its first publication.
+            Require(std::abs(reachOf() - 5) < .1f, "the pinned large group reach applies");
             // Only the large reach moves New Tab, by exactly that reach.
             auto addX = [&] { return addButton.TransformToVisual(root).TransformPoint({0, 0}).X; };
             const auto largeAddX = addX();
@@ -5415,7 +5451,7 @@ static void CheckInlineGroups(HMODULE module, WinUIPaneApi& api, HWND host, bool
                 // A full snapshot keeps lit groups lit, so it cannot light up.
                 auto layout = [&](bool joined) {
                     auto state = winrt::Windows::Data::Json::JsonObject::Parse(
-                        LR"({"version":2,"publishOnly":true,"strip":{"version":2,"base":0,"revision":0,"rtl":false,"groupsLabel":"Groups","groupGlow":true,"groupHalo":true,"groupGlowAnimations":true,"groupGlowFadeOut":true,"groups":[{"id":7,"name":"Research","label":"Research","collapsed":false,"color":4281558681}],"rows":[{"id":41,"detail":"","flags":0},{"id":42,"detail":"","flags":0},{"id":43,"detail":"","flags":0}],"layout":[{"group":0,"tab":41},{"group":7,"tab":0},{"group":7,"tab":42},{"group":0,"tab":43}]}})");
+                        LR"({"version":2,"publishOnly":true,"strip":{"version":2,"base":0,"revision":0,"rtl":false,"groupReach":"large","groupsLabel":"Groups","groupGlow":true,"groupHalo":true,"groupGlowAnimations":true,"groupGlowFadeOut":true,"groups":[{"id":7,"name":"Research","label":"Research","collapsed":false,"color":4281558681}],"rows":[{"id":41,"detail":"","flags":0},{"id":42,"detail":"","flags":0},{"id":43,"detail":"","flags":0}],"layout":[{"group":0,"tab":41},{"group":7,"tab":0},{"group":7,"tab":42},{"group":0,"tab":43}]}})");
                     auto strip = state.GetNamedObject(L"strip");
                     strip.SetNamedValue(L"revision", Value::CreateNumberValue(++reachRevision));
                     if (joined)
@@ -5443,7 +5479,7 @@ static void CheckInlineGroups(HMODULE module, WinUIPaneApi& api, HWND host, bool
                 // Ungrouping removes the outline surface, which hosts the color
                 // pools: it must dim with them rather than vanish at once.
                 auto ungrouped = winrt::Windows::Data::Json::JsonObject::Parse(
-                    LR"({"version":2,"publishOnly":true,"strip":{"version":2,"base":0,"revision":0,"rtl":false,"groupsLabel":"Groups","groupGlow":true,"groupHalo":true,"groupGlowAnimations":true,"groupGlowFadeOut":true,"groups":[],"rows":[{"id":41,"detail":"","flags":0},{"id":42,"detail":"","flags":0},{"id":43,"detail":"","flags":0}],"layout":[{"group":0,"tab":41},{"group":0,"tab":42},{"group":0,"tab":43}]}})");
+                    LR"({"version":2,"publishOnly":true,"strip":{"version":2,"base":0,"revision":0,"rtl":false,"groupReach":"large","groupsLabel":"Groups","groupGlow":true,"groupHalo":true,"groupGlowAnimations":true,"groupGlowFadeOut":true,"groups":[],"rows":[{"id":41,"detail":"","flags":0},{"id":42,"detail":"","flags":0},{"id":43,"detail":"","flags":0}],"layout":[{"group":0,"tab":41},{"group":0,"tab":42},{"group":0,"tab":43}]}})");
                 ungrouped.GetNamedObject(L"strip").SetNamedValue(L"revision",
                                                                  Value::CreateNumberValue(++reachRevision));
                 MenuPublish(api, host, ungrouped.Stringify().c_str());
@@ -5523,7 +5559,7 @@ static void CheckInlineGroups(HMODULE module, WinUIPaneApi& api, HWND host, bool
                 bool crowdRtl = false;
                 auto crowd = [&](bool collapsed) {
                     auto state = winrt::Windows::Data::Json::JsonObject::Parse(
-                        LR"({"version":2,"publishOnly":true,"strip":{"version":2,"base":0,"revision":0,"rtl":false,"groupsLabel":"Groups","groupGlow":false,"groups":[{"id":7,"name":"Research","label":"Research","collapsed":false}],"rows":[],"layout":[]}})");
+                        LR"({"version":2,"publishOnly":true,"strip":{"version":2,"base":0,"revision":0,"rtl":false,"groupReach":"large","groupsLabel":"Groups","groupGlow":false,"groups":[{"id":7,"name":"Research","label":"Research","collapsed":false}],"rows":[],"layout":[]}})");
                     auto strip = state.GetNamedObject(L"strip");
                     strip.SetNamedValue(L"revision", Value::CreateNumberValue(++reachRevision));
                     strip.SetNamedValue(L"rtl", Value::CreateBooleanValue(crowdRtl));
@@ -5602,7 +5638,7 @@ static void CheckInlineGroups(HMODULE module, WinUIPaneApi& api, HWND host, bool
                 Require(SUCCEEDED(motion(host, 9, &resizing)) && !resizing, "width motion ends with the group motion");
                 // Reverse a paused collapse, then reverse the expansion again.
                 // Seeking the replacement to zero exposes a snap that waiting
-                // for completion would hide, independent of guest frame rate.
+                // for completion would hide, independent of frame rate.
                 for (bool rightToLeft : {false, true})
                     for (bool collapseFirst : {true, false}) {
                         crowdRtl = rightToLeft;
@@ -5633,6 +5669,140 @@ static void CheckInlineGroups(HMODULE module, WinUIPaneApi& api, HWND host, bool
         puts("CHECKS PASSED: group motion cancellation, reduced motion and navigation exclusion");
     }
     puts("CHECKS PASSED: retained inline groups, disclosure, themes, RTL and atomic layout validation");
+}
+
+// Owner crash 2026-11-22: closing the last tab of a group ended the shell
+// process with a stowed XAML exception (c000027b). A group leaves the grouped
+// source in the same publication as its last members, both one at a time and
+// all at once, and the strip must survive with the header gone.
+static void CheckGroupRemoval(HMODULE module, WinUIPaneApi& api, HWND host) {
+    using namespace winrt;
+    using namespace winrt::Microsoft::UI::Xaml;
+    RECT rect{0, 0, 1200, 40};
+    SetWindowPos(host, nullptr, 0, 0, 1200, 300, SWP_NOMOVE | SWP_NOZORDER);
+    Require(SUCCEEDED(api.updateTabStrip(host, &rect, TRUE)), "create strip for group removal");
+    ShowWindow(host, SW_SHOW);
+    SetForegroundWindow(host);
+    auto inspect = reinterpret_cast<HRESULT(WINAPI*)(HWND, void**)>(GetProcAddress(module, "WinUIPaneTestGetContent"));
+    Require(inspect != nullptr, "group removal requires the inspection DLL");
+    UIElement content{nullptr};
+    Require(SUCCEEDED(inspect(host, put_abi(content))), "inspect group removal strip");
+    auto root = content.as<Controls::Grid>();
+    auto view = root.Children().GetAt(0).as<Controls::TabView>();
+    AwaitLiveTree(root);
+    auto pump = [](int count) {
+        for (int i = 0; i < count; ++i) {
+            Pump();
+            Sleep(10);
+        }
+    };
+    pump(20);
+    auto awaitGroup = [&](wchar_t const* id, bool present, char const* what) {
+        std::function<bool(DependencyObject const&)> has = [&](DependencyObject const& node) {
+            if (auto button = node.try_as<Controls::Button>();
+                button && Automation::AutomationProperties::GetAutomationId(button) == id)
+                return true;
+            for (int i = 0; i < Media::VisualTreeHelper::GetChildrenCount(node); ++i)
+                if (has(Media::VisualTreeHelper::GetChild(node, i))) return true;
+            return false;
+        };
+        for (int i = 0; i < 500 && has(view) != present; ++i) {
+            Pump();
+            Sleep(10);
+        }
+        Require(has(view) == present, what);
+    };
+    // Firefox's own publications from the reproduction: tabs 1-3 loose, group 1
+    // holding 4 and 5; tab 4 closes as a delta (which runs the native close
+    // motion), then tab 5. The shell failed about 0.4 s after the first close.
+    {
+        auto sync = [&](std::vector<uint32_t> const& ids) {
+            std::vector<std::wstring> titles;
+            std::vector<WinUITab> tabs;
+            for (auto id : ids) titles.push_back(L"New Tab " + std::to_wstring(id));
+            for (size_t i = 0; i < ids.size(); ++i) tabs.push_back({ids[i], titles[i].c_str()});
+            uint32_t selected{};
+            Require(SUCCEEDED(api.syncTabs(host, tabs.data(), uint32_t(tabs.size()), 3, NextTabRevision(), &selected)),
+                    "sync recorded tabs");
+        };
+        MenuPublish(api, host, MenuState({1, 2, 3, 4, 5}).Stringify().c_str());
+        MenuPublish(
+            api, host,
+            LR"({"version":2,"publishOnly":true,"strip":{"version":2,"base":0,"revision":3,"rtl":false,"groupsLabel":"Groups","rows":[{"id":1,"detail":"","flags":0},{"id":2,"groupSource":true,"groupTarget":true,"detail":"","flags":0},{"id":3,"groupSource":true,"groupTarget":true,"detail":"","flags":0},{"id":4,"groupSource":true,"groupTarget":false,"detail":"G","flags":0},{"id":5,"groupSource":true,"groupTarget":false,"detail":"G","flags":0}],"layout":[{"group":0,"tab":1},{"group":0,"tab":2},{"group":0,"tab":3},{"group":1,"tab":0},{"group":1,"tab":4},{"group":1,"tab":5}],"groups":[{"id":1,"name":"G","collapsed":false,"color":4294940005,"tabs":[],"members":[4,5],"headerText":"G","label":"G Expanded"}]}})");
+        sync({1, 2, 3, 4, 5});
+        awaitGroup(L"FennInlineGroup-1", true, "recorded group header realized");
+        pump(100);
+        MenuPublish(api, host, MenuState({1, 2, 3, 5}).Stringify().c_str());
+        MenuPublish(
+            api, host,
+            LR"({"version":2,"publishOnly":true,"strip":{"version":2,"base":3,"revision":4,"rows":[],"removed":[4],"layout":[{"group":0,"tab":1},{"group":0,"tab":2},{"group":0,"tab":3},{"group":1,"tab":0},{"group":1,"tab":5}],"groups":[{"id":1,"name":"G","collapsed":false,"color":4294940005,"tabs":[],"members":[5],"headerText":"G","label":"G Expanded"}]}})");
+        sync({1, 2, 3, 5});
+        pump(150);
+        awaitGroup(L"FennInlineGroup-1", true, "group header survives the close motion of its first member");
+        MenuPublish(api, host, MenuState({1, 2, 3}).Stringify().c_str());
+        MenuPublish(
+            api, host,
+            LR"({"version":2,"publishOnly":true,"strip":{"version":2,"base":4,"revision":5,"rows":[],"removed":[5],"layout":[{"group":0,"tab":1},{"group":0,"tab":2},{"group":0,"tab":3}],"groups":[]}})");
+        sync({1, 2, 3});
+        pump(150);
+        awaitGroup(L"FennInlineGroup-1", false, "group header leaves after its last member's close motion");
+        puts("CHECKS PASSED: recorded Firefox group close sequence");
+    }
+    uint32_t revision = 10;
+    auto publish = [&](std::vector<uint32_t> const& grouped, std::vector<uint32_t> const& loose) {
+        std::vector<uint32_t> ids(loose);
+        ids.insert(ids.end(), grouped.begin(), grouped.end());
+        MenuPublish(api, host, MenuState(ids).Stringify().c_str());
+        std::wstring rows, layout;
+        for (auto id : loose) {
+            rows += (rows.empty() ? L"" : L",") + std::wstring(L"{\"id\":") + std::to_wstring(id) +
+                    L",\"detail\":\"\",\"flags\":0}";
+            layout +=
+                (layout.empty() ? L"" : L",") + std::wstring(L"{\"group\":0,\"tab\":") + std::to_wstring(id) + L"}";
+        }
+        std::wstring groups;
+        if (!grouped.empty()) {
+            groups = LR"({"id":7,"name":"Work","label":"Collapse Work","collapsed":false,"color":4281558681})";
+            layout += L",{\"group\":7,\"tab\":0}";
+            for (auto id : grouped) {
+                rows += L",{\"id\":" + std::to_wstring(id) + L",\"detail\":\"Work\",\"flags\":0}";
+                layout += L",{\"group\":7,\"tab\":" + std::to_wstring(id) + L"}";
+            }
+        }
+        const auto strip =
+            std::wstring(LR"({"version":2,"publishOnly":true,"strip":{"version":2,"base":0,"revision":)") +
+            std::to_wstring(++revision) + LR"(,"rtl":false,"groupsLabel":"Groups","groups":[)" + groups +
+            L"],\"rows\":[" + rows + L"],\"layout\":[" + layout + L"]}}";
+        MenuPublish(api, host, strip.c_str());
+        std::vector<std::wstring> titles;
+        std::vector<WinUITab> tabs;
+        for (auto id : ids) titles.push_back(L"Tab " + std::to_wstring(id));
+        for (size_t i = 0; i < ids.size(); ++i) tabs.push_back({ids[i], titles[i].c_str()});
+        uint32_t selected{};
+        Require(SUCCEEDED(api.syncTabs(host, tabs.data(), uint32_t(tabs.size()), loose.front(), NextTabRevision(),
+                                       &selected)),
+                "sync tabs for group removal");
+        pump(60);
+    };
+    // The last member closes after its sibling: the group empties one tab at a time.
+    publish({42, 43}, {41});
+    awaitGroup(L"FennInlineGroup-7", true, "group header realized with two members");
+    publish({43}, {41});
+    awaitGroup(L"FennInlineGroup-7", true, "group header survives its first member closing");
+    publish({}, {41});
+    awaitGroup(L"FennInlineGroup-7", false, "group header leaves with the group's last tab");
+    // Both members close in one publication.
+    publish({44, 45}, {41});
+    awaitGroup(L"FennInlineGroup-7", true, "a new group header is realized");
+    publish({}, {41});
+    awaitGroup(L"FennInlineGroup-7", false, "group header leaves with both members at once");
+    // The group leaves while an ungrouped neighbour also closes.
+    publish({46, 47}, {41, 48});
+    awaitGroup(L"FennInlineGroup-7", true, "group header realized beside two loose tabs");
+    publish({}, {41});
+    awaitGroup(L"FennInlineGroup-7", false, "group and a neighbour leave together");
+    Require(root.IsLoaded() && view.TabItemsSource(), "strip remains live after group removal");
+    puts("CHECKS PASSED: group removal with its last tabs, singly and together");
 }
 
 // A real OS drag gesture, via SendInput, against the same island-hosted
@@ -7847,24 +8017,24 @@ int wmain(int argc, wchar_t** argv) {
                     return EXCEPTION_CONTINUE_SEARCH;
                 }) != nullptr,
             "install teardown exception guard");
-    Require(
-        argc == 2 || (argc == 3 &&
-                      (wcscmp(argv[2], L"--late-drop") == 0 || wcscmp(argv[2], L"--local-startup") == 0 ||
-                       wcscmp(argv[2], L"--startup-thread") == 0 || wcscmp(argv[2], L"--startup-thread-cancel") == 0 ||
-                       wcscmp(argv[2], L"--startup-surface") == 0 || wcscmp(argv[2], L"--startup-host") == 0 ||
-                       wcscmp(argv[2], L"--window-host") == 0 || wcscmp(argv[2], L"--chrome-layout") == 0 ||
-                       wcscmp(argv[2], L"--popup-lifecycle") == 0 || wcscmp(argv[2], L"--page-input") == 0 ||
-                       wcscmp(argv[2], L"--inspect") == 0 || wcscmp(argv[2], L"--address") == 0 ||
-                       wcscmp(argv[2], L"--address-host") == 0 || wcscmp(argv[2], L"--menu") == 0 ||
-                       wcscmp(argv[2], L"--updates") == 0 || wcscmp(argv[2], L"--strip") == 0 ||
-                       wcscmp(argv[2], L"--inline") == 0 || wcscmp(argv[2], L"--selection-decorations") == 0 ||
-                       wcscmp(argv[2], L"--selection-reentrancy") == 0 || wcscmp(argv[2], L"--drag") == 0 ||
-                       wcscmp(argv[2], L"--reorder") == 0 || wcscmp(argv[2], L"--transfers") == 0 ||
-                       wcscmp(argv[2], L"--drag-close") == 0 || wcscmp(argv[2], L"--drag-change") == 0 ||
-                       wcscmp(argv[2], L"--drag-offset") == 0 ||
-                       (wcscmp(argv[2], L"--group-drop") == 0 || wcscmp(argv[2], L"--group-neighbors") == 0 ||
-                        wcscmp(argv[2], L"--group-cross") == 0 || wcscmp(argv[2], L"--group-detach") == 0))),
-        "DLL path and optional --inspect required");
+    Require(argc == 2 ||
+                (argc == 3 &&
+                 (wcscmp(argv[2], L"--late-drop") == 0 || wcscmp(argv[2], L"--local-startup") == 0 ||
+                  wcscmp(argv[2], L"--startup-thread") == 0 || wcscmp(argv[2], L"--startup-thread-cancel") == 0 ||
+                  wcscmp(argv[2], L"--startup-surface") == 0 || wcscmp(argv[2], L"--startup-host") == 0 ||
+                  wcscmp(argv[2], L"--window-host") == 0 || wcscmp(argv[2], L"--chrome-layout") == 0 ||
+                  wcscmp(argv[2], L"--popup-lifecycle") == 0 || wcscmp(argv[2], L"--page-input") == 0 ||
+                  wcscmp(argv[2], L"--inspect") == 0 || wcscmp(argv[2], L"--address") == 0 ||
+                  wcscmp(argv[2], L"--address-host") == 0 || wcscmp(argv[2], L"--menu") == 0 ||
+                  wcscmp(argv[2], L"--updates") == 0 || wcscmp(argv[2], L"--strip") == 0 ||
+                  wcscmp(argv[2], L"--inline") == 0 || wcscmp(argv[2], L"--group-removal") == 0 ||
+                  wcscmp(argv[2], L"--selection-decorations") == 0 || wcscmp(argv[2], L"--selection-reentrancy") == 0 ||
+                  wcscmp(argv[2], L"--drag") == 0 || wcscmp(argv[2], L"--reorder") == 0 ||
+                  wcscmp(argv[2], L"--transfers") == 0 || wcscmp(argv[2], L"--drag-close") == 0 ||
+                  wcscmp(argv[2], L"--drag-change") == 0 || wcscmp(argv[2], L"--drag-offset") == 0 ||
+                  (wcscmp(argv[2], L"--group-drop") == 0 || wcscmp(argv[2], L"--group-neighbors") == 0 ||
+                   wcscmp(argv[2], L"--group-cross") == 0 || wcscmp(argv[2], L"--group-detach") == 0))),
+            "DLL path and optional --inspect required");
     // Before the DLL loads, because the pane reads this once. Without it the
     // request path's stages are counted but never timed, and the assertions
     // below would be asserting on a switched-off instrument.
@@ -7995,7 +8165,7 @@ int wmain(int argc, wchar_t** argv) {
                     TabScreenBounds(hwnd, L"FennAddress");
                     TabScreenBounds(hwnd, L"FennTab-1");
                     Require(SetForegroundWindow(hwnd) || GetForegroundWindow() == hwnd,
-                            "startup owns guest foreground");
+                            "startup window owns the foreground");
                     auto pump = [] {
                         const auto end = GetTickCount64() + 150;
                         while (GetTickCount64() < end) {
@@ -8563,6 +8733,15 @@ int wmain(int argc, wchar_t** argv) {
         CoUninitialize();
         return 0;
     }
+    if (argc == 3 && wcscmp(argv[2], L"--group-removal") == 0) {
+        CheckGroupRemoval(module, api, first);
+        Require(SUCCEEDED(api.destroy(first)), "destroy group removal strip before host");
+        DestroyFixtureWindow(first);
+        winrt::clear_factory_cache();
+        Require(SUCCEEDED(api.shutdown()), "group removal clean shutdown");
+        CoUninitialize();
+        return 0;
+    }
     if (argc == 3 && (wcscmp(argv[2], L"--strip") == 0 || wcscmp(argv[2], L"--inline") == 0)) {
         if (wcscmp(argv[2], L"--strip") == 0) {
             CheckTabStrip(module, api, first);
@@ -8891,10 +9070,22 @@ int wmain(int argc, wchar_t** argv) {
         Require(request.Size() && request.GetNamedObject(L"action").GetNamedNumber(L"tab") == 22,
                 "accessibility selection reaches the browser bridge on the request path");
     }
-    // A strip tab's close button is shown on the selected tab, so the close
-    // checks below act on the tab Firefox has selected.
+    // Ctrl+Home/End moves keyboard focus through the production strip without
+    // queuing a selection. Keyboard focus reveals the unpinned row's close
+    // button even on a runner whose pointer is outside the window.
+    auto focusCloseTarget = [&](WPARAM navigationKey) {
+        BYTE previous[256]{};
+        Require(GetKeyboardState(previous) != FALSE, "read fixture thread keyboard state");
+        BYTE modified[256];
+        memcpy(modified, previous, sizeof(modified));
+        modified[VK_CONTROL] |= 0x80;
+        Require(SetKeyboardState(modified) != FALSE, "hold Control on fixture thread");
+        key(navigationKey);
+        Require(SetKeyboardState(previous) != FALSE, "restore fixture thread keyboard state");
+    };
     Require(SUCCEEDED(api.syncTabs(first, tabs, 2, 22, NextTabRevision(), &requested)),
             "select the tab whose close is exercised");
+    focusCloseTarget(VK_END);
     WithTab(first, tabs[1].title, tabs[1].title, false, true);
     closeWithoutSelection(first, 22, 200);
     // Since ABI v14 a close is a request on the shared queue, not something
@@ -8924,6 +9115,7 @@ int wmain(int argc, wchar_t** argv) {
     WithTab(first, tabs[1].title, tabs[1].title, false, true);
     Require(SUCCEEDED(api.syncTabs(first, tabs, 2, 11, NextTabRevision(), &requested)),
             "select the second close target");
+    focusCloseTarget(VK_HOME);
     WithTab(first, tabs[0].title, tabs[0].title, false, true);
     std::vector<uint32_t> closed;
     for (int attempt = 0; attempt < 40 && closed.size() < 2; ++attempt) {
@@ -9055,12 +9247,9 @@ int wmain(int argc, wchar_t** argv) {
     if (argc == 3) {
         // Firefox calls update() and clip() from a requestAnimationFrame
         // whenever anything is dirty, so most calls repeat what the island
-        // already has. Measured on a tab/urlbar/resize workload: 41% of rects
-        // and 87% of exclusion sets were repeats, and re-issuing them cost
-        // 45ms of the 106ms spent in these four operations. What must NOT be
-        // skipped is putting the island back on top, because anything may have
-        // restacked it without telling us -- so that is read from the window
-        // rather than remembered.
+        // already has. Skip repeated geometry calls, but read stacking order from
+        // the window before deciding whether to raise the island, since other
+        // windows can restack it without notifying the pane.
         auto work = [&](uint64_t (&values)[6]) {
             auto counters = reinterpret_cast<HRESULT(WINAPI*)(uint64_t*, uint32_t)>(
                 GetProcAddress(module, "WinUIPaneTestGetGeometryWork"));
