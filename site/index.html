@@ -4,73 +4,51 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Fenn Browser</title>
-<meta name="description" content="Fenn is a browser built on Firefox for Windows and Mac, with tabs, toolbar and menus that match your system, a built-in ad blocker and no ads or tracking.">
+<meta name="description" content="Fenn is a browser for Windows built on Firefox, with a native Windows interface. In development; no download yet.">
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
 <header>
-  <div class="wrap wide">
+  <div class="wrap">
     <a class="name" href="/">Fenn</a>
     <nav aria-label="Site">
-      <a href="#features">Features</a>
       <a href="/privacy/">Privacy</a>
       <a href="#source">Source</a>
+      <a href="#contact">Contact</a>
     </nav>
   </div>
 </header>
-<main>
-  <section class="hero">
-    <div class="wrap wide">
-      <p class="status">Coming soon to Windows, with Mac to follow</p>
-      <h1>Firefox, at home on your computer.</h1>
-      <p class="lede">Fenn is a browser built on Firefox. Its tabs, toolbar and menus are built with your system's own controls, so it looks and behaves like the other apps on your PC or Mac. Private and quiet by default.</p>
-      <p class="actions"><a class="button" href="#features">See what's inside</a> <a class="button subtle" href="/privacy/">Our privacy promise</a></p>
-    </div>
-  </section>
+<main class="wrap">
+  <h1>A Firefox browser that looks like Windows</h1>
+  <p class="intro">Fenn runs Firefox's engine inside a native Windows window. The tab strip, toolbar, address bar and menus are built from WinUI, the same native controls that Settings and File Explorer use. Web pages and add-ons work just as they do in Firefox.</p>
+  <p class="note">Fenn is in development and hasn't been released. There's no download yet.</p>
 
-  <section id="features" class="wrap wide" aria-labelledby="features-title">
-    <h2 id="features-title" class="section-title">What you get</h2>
-    <ul class="cards">
-      <li>
-        <h3>Fits in with your desktop</h3>
-        <p>On Windows, the window picks up the same translucent background as Settings and File Explorer, menus look like other Windows menus, and Snap layouts work as usual. On Mac, Fenn uses the same controls as Mac apps. Switch between light and dark and Fenn follows along.</p>
-      </li>
-      <li>
-        <h3>Firefox underneath</h3>
-        <p>The same engine, add-ons and sync you already know, so your favourite sites and extensions just work.</p>
-      </li>
-      <li>
-        <h3>Built-in ad blocker</h3>
-        <p>Block ads and trackers without installing anything extra.</p>
-      </li>
-      <li>
-        <h3>No ads, no tracking</h3>
-        <p>No sponsored suggestions, shortcuts or stories, and nothing about how you browse is sent back to us.</p>
-      </li>
-      <li>
-        <h3>Simple by default</h3>
-        <p>A clean, compact layout with tab groups. Add the buttons you want, right where you want them.</p>
-      </li>
-      <li>
-        <h3>Easy updates</h3>
-        <p>On Windows, get Fenn from the Microsoft Store or from this site, and Windows keeps it up to date.</p>
-      </li>
-    </ul>
-  </section>
+  <figure class="shot">
+    <picture>
+      <source srcset="/images/fenn-windows-preview-dark.webp" media="(prefers-color-scheme: dark)">
+      <img src="/images/fenn-windows-preview-light.webp" width="1792" height="1154" alt="The Fenn window on Windows 11, showing Wikipedia's article on the fennec fox. Six tabs are open, three of them in a tab group named Fennec. Below the tabs are back, forward and reload buttons and the address bar.">
+    </picture>
+    <figcaption>A preview of the Windows build. Details will change before release. The page shown is Wikipedia's <a href="https://en.wikipedia.org/wiki/Fennec_fox">Fennec fox</a> article (<a href="https://creativecommons.org/licenses/by-sa/4.0/">CC BY-SA 4.0</a>), with the photo <a href="https://commons.wikimedia.org/wiki/File:Fennec_Fox_Vulpes_zerda.jpg">“Fennec Fox {Vulpes zerda}”</a> by Drew Avery (<a href="https://creativecommons.org/licenses/by/2.0/">CC BY 2.0</a>).</figcaption>
+  </figure>
 
-  <section id="source" class="wrap wide split" aria-labelledby="source-title">
-    <div>
-      <h2 id="source-title" class="section-title">Open source</h2>
-      <p>Fenn is built from Firefox's source code and is free and open source under the Mozilla Public License 2.0. Anyone can read it on <a href="https://github.com/fennbrowser/fenn">GitHub</a>.</p>
-    </div>
-    <div id="contact">
-      <h2 class="section-title">Get in touch</h2>
-      <p>Questions or feedback? Email <a href="mailto:contact@fennbrowser.com">contact@fennbrowser.com</a>.</p>
-    </div>
-  </section>
+  <h2>What's different</h2>
+  <ul>
+    <li><strong>Native window.</strong> Fenn uses Windows' Mica backdrop, tinted by your wallpaper, along with Windows menus and Snap layouts. It follows your light, dark and contrast themes.</li>
+    <li><strong>Still Firefox underneath.</strong> Gecko, Firefox's engine, renders the web. Add-ons come from addons.mozilla.org, and Sync works with your Mozilla account.</li>
+    <li><strong>Quiet by default.</strong> No telemetry upload, studies or experiments. No sponsored suggestions, shortcuts or New Tab stories, and no partner codes in your searches. The <a href="/privacy/">privacy page</a> explains what Fenn still connects to.</li>
+    <li><strong>An optional ad blocker.</strong> Built in and off until you turn it on. It uses signed filter lists.</li>
+    <li><strong>A compact layout.</strong> Tab groups, and a toolbar you rearrange by dragging buttons.</li>
+    <li><strong>Updates through Windows.</strong> Fenn will be available from the Microsoft Store and as a direct download, and Windows will keep it up to date.</li>
+  </ul>
+
+  <h2 id="source">Source and licence</h2>
+  <p>Fenn is built from Mozilla's Firefox source. Modified Mozilla files stay under the Mozilla Public License 2.0, and Fenn's own code uses the same licence. The source is on GitHub at <a href="https://github.com/fennbrowser/fenn">fennbrowser/fenn</a>.</p>
+
+  <h2 id="contact">Contact</h2>
+  <p>Questions or feedback: <a href="mailto:contact@fennbrowser.com">contact@fennbrowser.com</a></p>
 </main>
 <footer>
-  <div class="wrap wide">
+  <div class="wrap">
     <p><a href="/privacy/">Privacy</a> · <a href="https://github.com/fennbrowser/fenn">Source</a> · <a href="mailto:contact@fennbrowser.com">Contact</a></p>
     <p class="fine">Firefox is a trademark of the Mozilla Foundation. Fenn is an independent project, not affiliated with or endorsed by Mozilla.</p>
   </div>
