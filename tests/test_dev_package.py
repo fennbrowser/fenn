@@ -1236,7 +1236,7 @@ class BuildOriginTests(unittest.TestCase):
             new = {**old, "fennRevision": "d" * 40}
             state["source"] = new
             self.assertEqual(status(), "stale")
-            for diff in ("native/Shell/Main.cpp\nscripts/Build-FennDev.ps1", "patches/0001-fenn-winui-pane.patch", None):
+            for diff in ("native/Shell/Main.cpp\nscripts/Build-FennDev.ps1", "patches/0002-fenn-browser.patch", None):
                 state["diff"] = diff
                 self.assertEqual(status(), "unusable", diff)
             state["diff"] = "native/WinUIPane/A.cpp\ndocs/x.md\ntests/t.py"
@@ -1348,7 +1348,7 @@ class BuildOriginTests(unittest.TestCase):
             git(firefox, "add", manifest.name)
             patches = root / "patches"
             patches.mkdir()
-            exported = patches / "0001-fenn-winui-pane.patch"
+            exported = patches / "0001-engine-hosting.patch"
             exported.write_bytes(git(firefox, "diff", "--cached", "--binary"))
             source = provenance.source(root)
             self.assertEqual(source["fennRevision"], git(root, "rev-parse", "HEAD").decode().strip())

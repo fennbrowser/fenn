@@ -13,7 +13,7 @@ bootstrap = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bootstrap)
 
 
-class BootstrapTests(unittest.TestCase):
+class BootstrapFixture:
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="bootstrap test ")
         self.addCleanup(self.temp.cleanup)
@@ -33,10 +33,19 @@ class BootstrapTests(unittest.TestCase):
             "commit": self.base, "repository": self.source.as_uri()}}))
         (self.project / "patches" / bootstrap.PATCHES[0]).write_bytes(
             b"diff --git a/sample.txt b/sample.txt\n--- a/sample.txt\n+++ b/sample.txt\n@@ -1 +1 @@\n-base\n+second\n")
+        (self.project / "patches" / bootstrap.PATCHES[1]).write_bytes(
+            b"diff --git a/browser.txt b/browser.txt\nnew file mode 100644\n"
+            b"--- /dev/null\n+++ b/browser.txt\n@@ -0,0 +1 @@\n+browser\n")
         self.output = contextlib.redirect_stdout(io.StringIO())
         self.output.__enter__()
         self.addCleanup(self.output.__exit__, None, None, None)
 
+    def commit(self, repo):
+        bootstrap.git(repo, "-c", "user.name=Bootstrap Test", "-c", "user.email=test@example.invalid",
+                      "-c", "commit.gpgsign=false", "commit", "-m", "fixture")
+
+
+class BootstrapTests(BootstrapFixture, unittest.TestCase):
     def test_sparse_checkout_includes_shell_core_vendored_crates(self):
         manifest = self.project / "native/ShellCore/Cargo.toml"
         manifest.parent.mkdir(parents=True)
@@ -54,10 +63,6 @@ class BootstrapTests(unittest.TestCase):
         self.assertNotIn("../elsewhere", directories)
         self.assertEqual(bootstrap.vendored_crates(self.root / "missing"), set())
 
-    def commit(self, repo):
-        bootstrap.git(repo, "-c", "user.name=Bootstrap Test", "-c", "user.email=test@example.invalid",
-                      "-c", "commit.gpgsign=false", "commit", "-m", "fixture")
-
     def test_reference_clone_uses_objects_not_modified_worktree(self):
         (self.source / "sample.txt").write_bytes(b"uncommitted developer edit\n")
         status = bootstrap.git(self.source, "status", "--porcelain")
@@ -68,6 +73,8 @@ class BootstrapTests(unittest.TestCase):
         self.assertEqual(bootstrap.git(self.source, "status", "--porcelain"), status)
         self.assertFalse((target / ".git/objects/info/alternates").exists())
         self.assertEqual(report["status"], "passed")
+        self.assertEqual(tuple(report["patch_sha256"]), bootstrap.PATCHES)
+        self.assertEqual((target / "browser.txt").read_bytes(), b"browser\n")
 
     def test_borrowed_reference_objects_become_independent(self):
         borrowed = self.root / "borrowed"
@@ -107,7 +114,8 @@ class BootstrapTests(unittest.TestCase):
         (full / "configs").mkdir(parents=True)
         (full / "configs/toolchain-baseline.json").write_bytes(config.read_bytes())
         (full / "patches").mkdir()
-        (full / "patches" / bootstrap.PATCHES[0]).write_bytes((self.project / "patches" / bootstrap.PATCHES[0]).read_bytes())
+        for name in bootstrap.PATCHES:
+            (full / "patches" / name).write_bytes((self.project / "patches" / name).read_bytes())
         report = bootstrap.prepare(self.project, sparse=True)
         target = self.project / "upstream/firefox"
         self.assertEqual((target / "nested/target/patched.txt").read_bytes(), b"second\n")

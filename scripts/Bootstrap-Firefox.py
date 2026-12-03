@@ -11,7 +11,7 @@ import sys
 import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
-PATCHES = ("0001-fenn-winui-pane.patch",)
+PATCHES = ("0001-engine-hosting.patch", "0002-fenn-browser.patch")
 # Firefox directories the fast checks read beyond the patch targets. A sparse
 # verification checks out only these and each patched file's directory.
 SPARSE_DIRECTORIES = ("browser", "toolkit", "devtools/startup", "devtools/client/performance-new/popup",
@@ -60,9 +60,19 @@ def inputs(root):
     return config, patches, hashes
 
 
-def sparse_directories(patches):
-    """Cone-mode directories: the checked Firefox areas plus every patch target's directory."""
-    directories = set(SPARSE_DIRECTORIES)
+def vendored_crates(root):
+    """Firefox-vendored crates ShellCore builds against (path entries into the Firefox tree)."""
+    manifest = Path(root) / "native/ShellCore/Cargo.toml"
+    if not manifest.exists():
+        return set()
+    return set(re.findall(r'path = "\.\./\.\./upstream/firefox/(third_party/rust/[A-Za-z0-9_.-]+)"',
+                          manifest.read_text(encoding="utf-8")))
+
+
+def sparse_directories(patches, root=ROOT):
+    """Cone-mode directories: the checked Firefox areas, ShellCore's vendored crates
+    and every patch target's directory."""
+    directories = set(SPARSE_DIRECTORIES) | vendored_crates(root)
     for patch in patches:
         for line in patch.read_text(encoding="utf-8").splitlines():
             if line.startswith(("--- a/", "+++ b/")):
@@ -110,7 +120,7 @@ def prepare(root, reference=None, sparse=False):
         if sparse:
             phase = "restricting checkout"
             print("Checking out only the directories the fast checks read", flush=True)
-            git(target, "sparse-checkout", "set", "--cone", *sparse_directories(patches))
+            git(target, "sparse-checkout", "set", "--cone", *sparse_directories(patches, root))
         phase = "checking out pinned commit"
         print("Checking out Firefox source", flush=True)
         git(target, "checkout", "--detach", config["commit"])
@@ -146,7 +156,7 @@ def prepare(root, reference=None, sparse=False):
         report = {"firefox_commit": config["commit"], "patch_sha256": hashes,
                   "patched_tree": git(target, "write-tree"), "status": "passed"}
         if sparse:
-            report["sparse_directories"] = sparse_directories(patches)
+            report["sparse_directories"] = sparse_directories(patches, root)
         (target / ".git/firefox-winui-bootstrap.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
         print("Pinned source and ordered patches verified. Changes remain staged in Firefox.", flush=True)
         return report
@@ -177,9 +187,10 @@ def verify(root, destination, reference=None, sparse=False):
         temporary.mkdir(parents=True)
         env.update(TMP=str(temporary), TEMP=str(temporary), TMPDIR=str(temporary))
         log = destination / "artifacts/fast-checks.log"
-        print(f"Running committed fast checks; output: {log}", flush=True)
+        command = ["fenn.py", "check", "fast"]
+        print(f"Working directory: {destination}\nRunning: python {' '.join(command)}\nOutput: {log}", flush=True)
         with log.open("w", encoding="utf-8") as output:
-            result = subprocess.run([sys.executable, str(destination / "scripts/DevChecks.py"), "fast"],
+            result = subprocess.run([sys.executable, *command],
                                     cwd=destination, env=env, stdout=output, stderr=subprocess.STDOUT)
         report["fast_exit_code"] = result.returncode
         if result.returncode:

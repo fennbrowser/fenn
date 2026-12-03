@@ -193,6 +193,9 @@ struct NativeTabStrip {
         bool groupSource{}, groupTarget{};
     };
     std::map<uint32_t, Presentation> presentation;
+    // Faces of local startup rows, keyed by their presentation IDs. Firefox's
+    // map above is keyed by its tab IDs and keeps updating during startup.
+    std::map<uint32_t, Presentation> startupFaces;
     // Local startup rows are presentation identities, not live Firefox tabs.
     // Keep their loading cue separate from Firefox-owned metadata.
     bool startupPresentation{};
@@ -216,6 +219,79 @@ struct NativeTabStrip {
     InlineTabGroups inlineGroups;
     // The tab order of the last full Sync.
     std::vector<uint32_t> publishedOrder;
+    uint32_t mousePressedTab{}, mouseCloseTab{};
+    uint64_t mouseCloseRequestId{};
+    bool mouseCloseAnswered{}, mouseCloseHeld{};
+    std::function<bool()> pointerInStrip;
+    Microsoft::UI::Dispatching::DispatcherQueueTimer mouseCloseTimer{nullptr};
+    FrameworkElement mouseCloseFooter{nullptr};
+    double previousFooterWidth{};
+    std::map<uint32_t, std::pair<double, double>> mouseCloseWidths;
+
+    void ReleaseMouseClose() {
+        mousePressedTab = mouseCloseTab = 0;
+        mouseCloseRequestId = 0;
+        mouseCloseAnswered = false;
+        if (!mouseCloseHeld) return;
+        mouseCloseHeld = false;
+        if (mouseCloseTimer) mouseCloseTimer.Stop();
+        for (const auto& [id, bounds] : mouseCloseWidths) {
+            auto found = rows.find(id);
+            if (found == rows.end()) continue;
+            found->second.MinWidth(bounds.first);
+            found->second.MaxWidth(bounds.second);
+        }
+        mouseCloseWidths.clear();
+        if (mouseCloseFooter) {
+            mouseCloseFooter.Width(previousFooterWidth);
+            mouseCloseFooter = nullptr;
+        }
+        InvalidateGeometry();
+        view.TabWidthMode(Controls::TabViewWidthMode::SizeToContent);
+        view.TabWidthMode(Controls::TabViewWidthMode::Equal);
+        view.InvalidateMeasure();
+    }
+
+    // Apply only after Firefox publishes exactly the requested removal.
+    void HoldMouseClose(uint32_t removed) {
+        if (!mouseCloseHeld) {
+            mouseCloseHeld = true;
+            // Crossing into Gecko's child HWND can end XAML pointer delivery
+            // before the strip sees coordinates outside its bounds.
+            if (!mouseCloseTimer) {
+                mouseCloseTimer = view.DispatcherQueue().CreateTimer();
+                mouseCloseTimer.Interval(std::chrono::milliseconds(100));
+                mouseCloseTimer.Tick([this, alive = std::weak_ptr<int>(lifetime)](auto const& timer, auto&&) {
+                    if (alive.expired())
+                        timer.Stop();
+                    else if (pointerInStrip && !pointerInStrip())
+                        ReleaseMouseClose();
+                });
+            }
+            mouseCloseTimer.Start();
+            for (const auto& [id, row] : rows) {
+                if (row.Visibility() != Visibility::Visible || IsPinnedRow(row) || row.ActualWidth() <= 0) continue;
+                mouseCloseWidths.emplace(id, std::make_pair(row.MinWidth(), row.MaxWidth()));
+                row.MinWidth(row.ActualWidth());
+                row.MaxWidth(row.ActualWidth());
+            }
+            auto scroller = inlineGroups.layoutScroller.get();
+            auto presenter = scroller ? scroller.Content().try_as<Controls::ItemsPresenter>() : nullptr;
+            if (presenter && scroller.ScrollableWidth() > .5) {
+                mouseCloseFooter = presenter.Footer().try_as<FrameworkElement>();
+                if (mouseCloseFooter) previousFooterWidth = mouseCloseFooter.Width();
+            }
+        }
+        EntryLog("WinUIPane mouse close removed=%u held=%zu footer=%d\n", removed, mouseCloseWidths.size(),
+                 int(bool(mouseCloseFooter)));
+        if (mouseCloseFooter && rows.count(removed)) {
+            // ItemsStackPanel reports a logical scroll extent. Grow its actual
+            // trailing footer; a minimum on the presenter does not reserve a slot.
+            auto row = rows.at(removed);
+            const auto margin = row.Margin();
+            mouseCloseFooter.Width(mouseCloseFooter.ActualWidth() + row.ActualWidth() + margin.Left + margin.Right);
+        }
+    }
     GroupSlide groupSlide;
     GroupDragVisual groupDragVisual;
     GroupDragShift groupDragShift;
@@ -524,7 +600,9 @@ struct NativeTabStrip {
     static constexpr float GroupSeparation = 1.f;
     // ShellCore maps the preference names to these DIP values and owns the default.
     static constexpr float LargeGroupReach = 5.f;
-    float groupReach{LargeGroupReach};
+    // Firefox's default reach (none) until a publication or the startup
+    // presentation says otherwise; ShellCore owns the name mapping.
+    float groupReach{0.f};
     // The stock gap before New Tab holds the smaller reaches. At the large
     // reach, move the button by that reach so the outline keeps the stock
     // tab-to-button spacing. Presentation only: the button stays in its
@@ -602,7 +680,7 @@ struct NativeTabStrip {
             joinFrame = ambient.frames;
             joinClock = SteadyMs();
         }
-        UpdateCloseSequence();
+        UpdateCloseSequence(joinClock);
         // Updating text width during every LayoutUpdated can feed its measured
         // size back into TabView's width/scrollbar decision indefinitely.
         if (motionFrame)
@@ -1659,6 +1737,40 @@ struct NativeTabStrip {
         }
         return index == view.TabItems().Size();
     }
+    // What the strip shows, for the divergence check:
+    // tab IDs in visual order, the active row and, while groups are shown inline,
+    // the header and member slots. Read from the controls, never from the model
+    // they were built from, so a projection that lost a change is visible.
+    ShellStripDigest ShownDigest(uint32_t tabRevision) const {
+        std::vector<uint32_t> tabs;
+        std::vector<ShellStripSlot> slots;
+        auto idOf = [](Windows::Foundation::IInspectable const& item) {
+            auto row = item ? item.try_as<Controls::TabViewItem>() : nullptr;
+            return row ? unbox_value_or<uint32_t>(row.Tag(), 0) : 0u;
+        };
+        if (inlineGroups.active) {
+            for (auto key : inlineGroups.order) {
+                auto found = inlineGroups.runs.find(key);
+                if (found == inlineGroups.runs.end()) continue;
+                // Ungrouped runs are keyed above UINT32_MAX.
+                const uint32_t group = key <= UINT32_MAX ? uint32_t(key) : 0;
+                if (group) slots.push_back({group, 0});
+                for (auto item : found->second.items) {
+                    const auto id = idOf(item);
+                    tabs.push_back(id);
+                    slots.push_back({group, id});
+                }
+            }
+        } else {
+            for (auto item : view.TabItems()) tabs.push_back(idOf(item));
+        }
+        ShellStripDigest digest{};
+        shell_core_strip_digest(tabRevision, presentationRevision, tabs.data(), tabs.size(), idOf(view.SelectedItem()),
+                                slots.data(), slots.size(), inlineGroups.active, &digest);
+        return digest;
+    }
+    // A gesture or close sequence shows a deliberately provisional strip.
+    bool DivergenceBusy() const { return IsDragging() || closeSequence || preparingClose || GroupDrag().phase != 0; }
     void ApplyGroupLayout() {
         inlineGroups.Sync(view, groupLayout, rows, currentGroups);
         UpdateGroupIndicator();
@@ -2001,9 +2113,11 @@ struct NativeTabStrip {
         };
         inlineGroups.holdScroll = [this] {
             const auto state = GroupDrag();
-            return state.phase == 2 || state.awaiting || groupSlide.resizing || GetTickCount64() < groupScrollHold;
+            return mouseCloseHeld || state.phase == 2 || state.awaiting || groupSlide.resizing ||
+                   GetTickCount64() < groupScrollHold;
         };
-        inlineGroups.holdCaps = [this] { return groupSlide.resizing; };
+        inlineGroups.holdCaps = [this] { return mouseCloseHeld || groupSlide.resizing; };
+        inlineGroups.userScrolled = [this] { ReleaseMouseClose(); };
         inlineGroups.fixedWidth = [this](Controls::TabViewItem const& row) { return IsPinnedRow(row); };
         inlineGroups.animateBring = [this](Controls::TabViewItem const& tab) {
             if (!enteringTab || GetTickCount64() > enteringUntil || !groupSlide.Enabled()) return false;
@@ -2085,12 +2199,25 @@ struct NativeTabStrip {
             OpenGroupEditor(id, button);
         };
         auto alive = std::weak_ptr<int>(lifetime);
+        view.PointerExited([this, alive](auto const&, auto const& args) {
+            if (alive.expired()) return;
+            auto position = args.GetCurrentPoint(view).Position();
+            if (position.X < 0 || position.Y < 0 || position.X >= view.ActualWidth() ||
+                position.Y >= view.ActualHeight())
+                ReleaseMouseClose();
+        });
+        root.AddHandler(UIElement::KeyDownEvent(),
+                        box_value(Microsoft::UI::Xaml::Input::KeyEventHandler([this, alive](auto&&...) {
+                            if (!alive.expired()) ReleaseMouseClose();
+                        })),
+                        true);
         root.ActualThemeChanged([this, alive](auto&&, auto&&) {
             if (!alive.expired()) InvalidateGeometry();
         });
         root.SizeChanged([this, alive](auto&&, auto&&) {
             if (alive.expired()) return;
             groupSlide.Cancel();
+            ReleaseMouseClose();
             // A window resize invalidates the old strip-space destinations.
             // Retain pending faces, but never hold New Tab in the caption area.
             ++closeGeneration;
@@ -2098,6 +2225,7 @@ struct NativeTabStrip {
         });
         root.Unloaded([this, alive](auto&&, auto&&) {
             if (!alive.expired()) {
+                ReleaseMouseClose();
                 groupHeader.Close();
                 ambient.Motion(false);
                 CancelCloseSequence();
@@ -2117,7 +2245,13 @@ struct NativeTabStrip {
                 args.Handled(true);
         });
         view.SelectionChanged([this, alive](auto const&, auto const&) {
-            if (alive.expired() || syncing || GroupDrag().phase || !view.SelectedItem()) return;
+            if (alive.expired()) return;
+            if (auto item = view.SelectedItem())
+                NativeWindowHost::FocusTrace(
+                    "strip-selection", winrt::unbox_value_or<uint32_t>(item.as<Controls::TabViewItem>().Tag(), 0));
+            else
+                NativeWindowHost::FocusTrace("strip-selection-none", syncing);
+            if (syncing || GroupDrag().phase || !view.SelectedItem()) return;
             if (groupSelectionGuard) {
                 groupSelectionFrames = 0;
                 if (rows.count(activeTabId) && view.SelectedItem() != rows.at(activeTabId))
@@ -2141,7 +2275,13 @@ struct NativeTabStrip {
             select(unbox_value<uint32_t>(row.Tag()));
         });
         view.TabCloseRequested([this, alive](auto const&, Controls::TabViewTabCloseRequestedEventArgs const& args) {
-            if (!alive.expired() && !syncing) close(unbox_value<uint32_t>(args.Tab().Tag()));
+            if (alive.expired() || syncing) return;
+            const auto id = unbox_value<uint32_t>(args.Tab().Tag());
+            mouseCloseTab = mousePressedTab == id ? id : 0;
+            mouseCloseRequestId = 0;
+            mouseCloseAnswered = false;
+            mousePressedTab = 0;
+            close(id);
         });
         view.AddTabButtonClick([this, alive](auto const&, auto const&) {
             if (!alive.expired() && !syncing) add();
@@ -2566,9 +2706,9 @@ struct NativeTabStrip {
         }
         return result;
     }
-    GeometryBefore ClosePositions() {
+    GeometryBefore ClosePositions(double now = SteadyMs()) {
         ShellSettleSample clock{};
-        shell_core_settle_sample(core, SHELL_SETTLE_CLOCK, 0, SteadyMs(), &clock);
+        shell_core_settle_sample(core, SHELL_SETTLE_CLOCK, 0, now, &clock);
         const float progress = 1 - clock.dx;
         auto result = closeTarget;
         for (auto& [key, at] : result) {
@@ -2602,7 +2742,7 @@ struct NativeTabStrip {
         StartAddSlide(0);
         ClearSettling(awaitReportedBounds);
     }
-    void UpdateCloseSequence() {
+    void UpdateCloseSequence(double now) {
         if (!closeSequence || updatingClose || preparingClose || syncing) return;
         updatingClose = true;
         struct Updating {
@@ -2622,7 +2762,7 @@ struct NativeTabStrip {
             for (auto const& checkpoint : closeCheckpoints) checkpoint->ready = true;
             AdvanceCloseSequence();
         }
-        auto positions = ClosePositions();
+        auto positions = ClosePositions(now);
         auto place = [&](uint32_t kind, uint32_t id, FrameworkElement const& row) {
             auto at = positions.find({kind, id});
             if (at == positions.end() || row.ActualWidth() <= 0) return;
@@ -2636,7 +2776,7 @@ struct NativeTabStrip {
             visual.CenterPoint({0, 0, 0});
             visual.Scale({sx, 1, 1});
             visual.Properties().InsertVector3(L"Translation", {dx, 0, 0});
-            Track(kind, id, row, dx, sx, SteadyMs() + 1000);
+            Track(kind, id, row, dx, sx, now + 1000);
         };
         for (auto const& [id, row] : rows) place(SHELL_SETTLE_TAB, id, row);
         for (auto const& [id, run] : inlineGroups.runs)
@@ -2665,7 +2805,7 @@ struct NativeTabStrip {
             }
         }
         ShellSettleSample clock{};
-        shell_core_settle_sample(core, SHELL_SETTLE_CLOCK, 0, SteadyMs(), &clock);
+        shell_core_settle_sample(core, SHELL_SETTLE_CLOCK, 0, now, &clock);
         if (closeCheckpoints.empty() && !clock.active) CancelCloseSequence(true);
     }
 
@@ -4252,7 +4392,10 @@ struct NativeTabStrip {
         syncing = false;
     }
     void ApplySelection(uint32_t previous, uint32_t active) {
-        if (previous != active) groupSlide.Cancel();
+        if (previous != active) {
+            ReleaseMouseClose();
+            groupSlide.Cancel();
+        }
         activeTabId = active;
         // A live gesture owns the visual order, and Sync()'s queued-highlight
         // path already handles the mid-drag case; do not bypass it here.
@@ -4340,7 +4483,8 @@ struct NativeTabStrip {
         auto name = text.Children().GetAt(0).as<Controls::TextBlock>();
         auto audioBox = header.Children().GetAt(3).as<Controls::Viewbox>();
         auto audio = audioBox.Child().as<Controls::SymbolIcon>();
-        auto meta = presentation.count(id) ? presentation.at(id) : Presentation{};
+        auto& faces = startupPresentation ? startupFaces : presentation;
+        auto meta = faces.count(id) ? faces.at(id) : Presentation{};
         auto container = header.Children().GetAt(4).as<Controls::Border>();
         container.Visibility(containerDot && !meta.containerName.empty() ? Visibility::Visible : Visibility::Collapsed);
         if (unbox_value_or<uint32_t>(container.Tag(), 0) != meta.containerColor) {
@@ -4507,8 +4651,22 @@ struct NativeTabStrip {
             std::vector<uint32_t> order(count);
             for (uint32_t i = 0; i < count; ++i) order[i] = tabs[i].id;
             if (order != publishedOrder) {
+                auto removed = std::find(publishedOrder.begin(), publishedOrder.end(), mouseCloseTab);
+                if (mouseCloseTab && removed != publishedOrder.end() && removed + 1 != publishedOrder.end() &&
+                    order.size() + 1 == publishedOrder.size() &&
+                    std::equal(publishedOrder.begin(), removed, order.begin()) &&
+                    std::equal(removed + 1, publishedOrder.end(), order.begin() + (removed - publishedOrder.begin()))) {
+                    HoldMouseClose(mouseCloseTab);
+                    mouseCloseTab = 0;
+                    mouseCloseRequestId = 0;
+                } else {
+                    ReleaseMouseClose();
+                }
                 hoverCard.Moved();
                 publishedOrder = std::move(order);
+            } else if (mouseCloseTab && mouseCloseAnswered) {
+                // Firefox sends a full snapshot even when beforeunload cancels the close.
+                ReleaseMouseClose();
             }
         }
         ClosingTab closing;
@@ -4725,6 +4883,14 @@ struct NativeTabStrip {
                                                unbox_value<uint32_t>(sender.template as<Controls::TabViewItem>().Tag());
                                            if (alive.expired() || syncing || !rows.count(id)) return;
                                            auto point = args.GetCurrentPoint(view);
+                                           const bool mouse = args.Pointer().PointerDeviceType() ==
+                                                              Microsoft::UI::Input::PointerDeviceType::Mouse;
+                                           if (mouse && (point.Properties().IsMiddleButtonPressed() ||
+                                                         (point.Properties().IsLeftButtonPressed() &&
+                                                          OriginatesOnButton(args.OriginalSource(), rows.at(id)))))
+                                               mousePressedTab = id;
+                                           else
+                                               ReleaseMouseClose();
                                            if (!point.Properties().IsLeftButtonPressed()) return;
                                            if (GetKeyState(VK_CONTROL) & 0x8000 || GetKeyState(VK_SHIFT) & 0x8000)
                                                return;
@@ -4856,8 +5022,10 @@ struct NativeTabStrip {
                 UpdateHeader(row, id, tabs[i].title);
                 Automation::AutomationProperties::SetName(row, tabs[i].title);
                 // Secondary selection is explicit and theme-aware; SelectedItem
-                // remains solely the Firefox active tab.
-                bool selected = menu.selectedTabs.count(id) != 0;
+                // remains solely the Firefox active tab. Firefox's selection
+                // always contains its active tab, also while startup rows carry
+                // presentation IDs that its set does not know.
+                bool selected = menu.selectedTabs.count(id) != 0 || (startupPresentation && id == active);
                 row.FontWeight(Windows::UI::Text::FontWeight{uint16_t(selected ? 600 : 400)});
                 SetSelectedOutline(row, selected && menu.selectedTabs.size() > 1);
                 Automation::AutomationProperties::SetItemStatus(row, StatusFor(id == active, selected));
@@ -4890,7 +5058,7 @@ struct NativeTabStrip {
                     ++it;
             }
             view.SelectedItem(rows.count(active) ? rows.at(active) : nullptr);
-            if (rows.size() < priorRowCount) {
+            if (rows.size() < priorRowCount && !mouseCloseHeld) {
                 // Stock TabView keeps the old tab widths after a removal while
                 // the pointer is over the strip, so the next close button stays
                 // under the cursor. Tabs close by motion here, not by that
@@ -4963,7 +5131,7 @@ struct NativeTabStrip {
                 root.UpdateLayout();
                 bool unsized = false;
                 for (auto const& [id, row] : rows) unsized |= std::isnan(row.Width());
-                if (unsized) {
+                if (unsized && !mouseCloseHeld) {
                     view.TabWidthMode(Controls::TabViewWidthMode::SizeToContent);
                     view.TabWidthMode(Controls::TabViewWidthMode::Equal);
                     root.UpdateLayout();
@@ -4977,7 +5145,7 @@ struct NativeTabStrip {
                     checkpoint->ready = checkpoint->pending == 0;
                     preparingClose = false;
                     AdvanceCloseSequence();
-                    UpdateCloseSequence();
+                    UpdateCloseSequence(SteadyMs());
                 } else
                     preparingClose = false;
             } else {

@@ -1,5 +1,4 @@
-# Full native developer build; sixteen jobs use most of the 24-thread host while
-# leaving memory headroom on the 32 GB machine. Lower this if the machine swaps.
+# Full native developer build. Lower the job count if the machine swaps.
 mk_add_options MOZ_OBJDIR=@TOPSRCDIR@/../../build/firefox
 mk_add_options MOZ_MAKE_FLAGS=-j16
 ac_add_options --enable-application=browser
@@ -19,9 +18,17 @@ ac_add_options --with-app-name=fenn
 ac_add_options --disable-updater
 ac_add_options --disable-crashreporter
 ac_add_options --enable-optimize
-# Keep this initial baseline small enough for the 100 GB Dev Drive.
-# Re-enable full debug symbols for native debugging when storage permits.
-ac_add_options --disable-debug-symbols
+# Cache C/C++ and Rust compiles with mach's bootstrapped sccache (in
+# MOZBUILD_STATE_PATH). scripts/mach.sh sets its per-checkout SCCACHE_DIR and size.
+ac_add_options --with-ccache=sccache
+# Cargo 1.100's per-crate dependency paths overflow the Windows command line
+# in sccache 0.18's rustc dep-info probe. Use the recorded developer toolchain.
+if [ "${OS:-}" = Windows_NT ]; then
+    export RUSTUP_TOOLCHAIN=1.98.1
+fi
+# Keep PDBs for development debugging and crash stacks. Packaging and test
+# payloads omit PDBs. Release and stock builds still disable them.
+ac_add_options --enable-debug-symbols
 
 # Development-only native ownership trial; release/Store keeps its prior default.
 ac_add_options --enable-fenn-development-native-host

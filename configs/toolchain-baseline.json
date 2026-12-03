@@ -7,9 +7,9 @@
   },
   "firefox": {
     "repository": "https://github.com/mozilla-firefox/firefox.git",
-    "commit": "2887d9de1f69c0e9776413da80e7ba0d1225dd9b",
-    "version": "160.0",
-    "rebasedOn": "2026-11-13",
+    "commit": "33d569888c777e03a147c8318550602589eca55d",
+    "version": "161.0.1",
+    "rebasedOn": "2026-12-02",
     "cloneDepth": 1,
     "buildJobs": 8,
     "debugSymbols": false

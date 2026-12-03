@@ -33,9 +33,11 @@ using namespace Microsoft::UI::Xaml::Hosting;
 #include "ChromeLayout.h"
 #include "PageInput.h"
 #include "NativeWindowHost.h"
+#include "BugCapture.h"
 #include "XamlSlot.h"
 #include "TabMenu.h"
 #include "TabStrip.h"
+#include "ThemeGlow.h"
 #include "WindowDrag.h"
 #include "StartupSurface.h"
 #include "StartupLabels.h"
@@ -126,9 +128,8 @@ struct EntryWork {
 };
 inline EntryWork* nativeWork() {
     // Message translation is timed like the rest even though it is called for
-    // every window message on the pump: at roughly 50ns for the clock pair
-    // against a measured 3.5us per call, the instrument costs about 1.4% of
-    // what it reports, which is worth knowing rather than guessing at.
+    // every window message on the pump. Each sample adds two clock reads, so
+    // account for their overhead when interpreting message timings.
     static EntryWork entries[]{
         {L"updateTabStrip", 0, 0, 0},
         {L"clip", 0, 0, 0},
@@ -387,6 +388,8 @@ struct TabDragSession {
     UIElement listVisual{nullptr};
     Microsoft::UI::Dispatching::DispatcherQueueTimer timer{nullptr};
     NativeAllTabsPanel* hoverPanel{};
+    HWND bookmarkWindow{};
+    POINT bookmarkPoint{};
     // Whichever pane's own strip is currently showing a live "make room"
     // preview: sourceStrip itself while still hovering the strip the
     // gesture started on, a different pane's own strip while hovering it
@@ -455,10 +458,47 @@ struct Pane {
     HWND addressWindow{};
     RECT addressBounds{};
     bool addressBoundsApplied{};
+    // The island's actual site rectangle. Firefox republishes unchanged
+    // geometry continually; move and show the site only when it changes.
+    RECT addressSite{};
+    bool addressSiteValid{}, addressShown{};
     bool navigationBackdrop{};
     bool toolbarHitTestVisible{true};
+    // SPIKE (colour theme design record): the theme's glow and frost layer.
+    NativeThemeGlow::Layer themeGlow;
+    // The selected tab and the navigation row (which also covers Home) share
+    // the theme's lighter sheet on every page, so they still read as one
+    // surface over the coloured frame. The spike follows light/dark changes
+    // but decides high contrast only when the layer attaches.
+    Controls::Grid themedSurface{nullptr};
+    event_token themedSurfaceTheme{};
+    void ApplyThemeSheet() {
+        if (!themeGlow.Attached() || NativeThemeGlow::Current().Off(L"sheet")) return;
+        if (strip) {
+            auto dictionaries = strip->root.Resources().ThemeDictionaries();
+            for (const bool dark : {false, true}) {
+                auto dictionary = dictionaries.Lookup(box_value(dark ? L"Default" : L"Light")).as<ResourceDictionary>();
+                dictionary.Lookup(box_value(L"TabViewItemHeaderBackgroundSelected"))
+                    .as<Media::SolidColorBrush>()
+                    .Color(NativeThemeGlow::Sheet(dark));
+            }
+        }
+        if (!address || !address->toolbarSurface || themedSurface == address->toolbarSurface) return;
+        themedSurface = address->toolbarSurface;
+        auto apply = [surface = themedSurface](auto&&...) {
+            surface.Background(
+                Media::SolidColorBrush(NativeThemeGlow::Sheet(surface.ActualTheme() == ElementTheme::Dark)));
+        };
+        apply();
+        themedSurfaceTheme = themedSurface.ActualThemeChanged(apply);
+    }
     static void SetBackdrop(XamlSlot const& target, NativeTabStrip::Backdrop kind) {
-        if (kind == NativeTabStrip::Backdrop::Acrylic) {
+        if (kind != NativeTabStrip::Backdrop::Acrylic && NativeThemeGlow::Current().Enabled() &&
+            !NativeThemeGlow::Current().Off(L"mica")) {
+            target.SystemBackdrop(make<NativeThemeGlow::TintedMica>(
+                kind == NativeTabStrip::Backdrop::Mica ? Composition::SystemBackdrops::MicaKind::Base
+                                                       : Composition::SystemBackdrops::MicaKind::BaseAlt));
+        } else if (kind == NativeTabStrip::Backdrop::Acrylic) {
             target.SystemBackdrop(Media::DesktopAcrylicBackdrop());
         } else {
             Media::MicaBackdrop mica;
@@ -521,6 +561,9 @@ struct Pane {
                 pane->LeaveAddress();
             }
             if ((msg == WM_KILLFOCUS || msg == WM_SETFOCUS) && pane->address) pane->address->ScheduleFocusObservation();
+            if (msg == WM_WINDOWPOSCHANGED && pane->address && (hwnd == pane->parent || hwnd == pane->addressWindow) &&
+                (reinterpret_cast<WINDOWPOS*>(l)->flags & (SWP_NOMOVE | SWP_NOSIZE)) != (SWP_NOMOVE | SWP_NOSIZE))
+                pane->address->SchedulePopupPlacement();
             if (msg == WM_NCDESTROY) RemoveWindowSubclass(hwnd, FocusProc, id);
         } catch (...) {}
         return DefSubclassProc(hwnd, msg, w, l);
@@ -586,6 +629,10 @@ struct Pane {
         NativeWindowHost::SetPageRegion(parent, std::move(chrome), std::move(cut));
     }
     void RefreshAddressPresentation() {
+        if (address)
+            NativeWindowHost::FocusTrace("newtab-presentation", address->newTab.enabled
+                                                                    ? 1000 + address->newTab.shortcuts.Children().Size()
+                                                                    : 0);
         if (!addressSource || !address || !addressBoundsApplied) return;
         RECT rect = addressBounds;
         if (address->newTab.enabled) {
@@ -593,10 +640,22 @@ struct Pane {
             GetClientRect(parent, &client);
             rect.bottom = (std::max)(rect.top, client.bottom - (std::max)(0L, rect.left));
         }
-        addressSource.SiteBridge().MoveAndResize({rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top});
+        if (!addressSiteValid || !EqualRect(&addressSite, &rect)) {
+            addressSource.SiteBridge().MoveAndResize(
+                {rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top});
+            addressSite = rect;
+            addressSiteValid = true;
+        }
         if (auto* host = NativeWindowHost::Get(parent); host && host->startupPageBackgroundScope)
             host->startupPageBackgroundScope.Visibility(address->newTab.enabled ? Visibility::Collapsed
                                                                                 : Visibility::Visible);
+        if (const int reveal = themeGlow.Home(address->newTab.enabled);
+            reveal && GetEnvironmentVariableW(L"FENN_PANE_DIAGNOSTICS", nullptr, 0)) {
+            const auto count = reinterpret_cast<uintptr_t>(GetPropW(parent, L"Fenn.DiagnosticThemeGlowReveals"));
+            SetPropW(parent, L"Fenn.DiagnosticThemeGlowReveals", reinterpret_cast<HANDLE>(count + 1));
+            SetPropW(parent, L"Fenn.DiagnosticThemeGlowReveal", reinterpret_cast<HANDLE>(uintptr_t(reveal)));
+        }
+        ApplyThemeSheet();
         ApplyPageRegion();
     }
     void CloseAddressHost() {
@@ -612,6 +671,9 @@ struct Pane {
         windowDrag.windowCaption.SetToolbarSurface(nullptr);
         if (strip) strip->SetLeadingControl(nullptr);
         address.reset();
+        if (themedSurface) themedSurface.ActualThemeChanged(themedSurfaceTheme);
+        themedSurface = nullptr;
+        themeGlow.Home(false);
         if (auto* host = NativeWindowHost::Get(parent); host && host->startupPageBackgroundScope)
             host->startupPageBackgroundScope.Visibility(Visibility::Visible);
         shell.ResetAddress();
@@ -620,12 +682,31 @@ struct Pane {
         addressIsland = nullptr;
         addressWindow = nullptr;
         addressBoundsApplied = false;
+        addressSiteValid = false;
+        addressShown = false;
         addressSource.Close();
         addressSource = nullptr;
         ApplyPageRegion();
     }
     void WireAddress() {
         address->bookmarksToolbar.BindWindow(parent);
+        // The field can outlive this address host: read only the sender.
+        address->field.GotFocus([](auto const& sender, auto const&) {
+            const auto field = sender.template try_as<UIElement>();
+            NativeWindowHost::FocusTrace("field-got-focus", field ? static_cast<uintptr_t>(field.FocusState()) : 0);
+        });
+        address->field.LostFocus([](auto const&, auto const&) { NativeWindowHost::FocusTrace("field-lost-focus"); });
+        if (GetEnvironmentVariableW(L"FENN_PANE_DIAGNOSTICS", nullptr, 0))
+            address->field.Loaded([field = address->field](auto const&, auto const&) {
+                if (Media::VisualTreeHelper::GetChildrenCount(field) == 0) return;
+                auto template_ = Media::VisualTreeHelper::GetChild(field, 0).try_as<FrameworkElement>();
+                if (!template_) return;
+                for (auto group : VisualStateManager::GetVisualStateGroups(template_))
+                    group.CurrentStateChanged([](auto const&, VisualStateChangedEventArgs const& e) {
+                        const auto name = e.NewState() ? winrt::to_string(e.NewState().Name()) : std::string("none");
+                        NativeWindowHost::FocusTrace(("field-state-" + name).c_str());
+                    });
+            });
         address->presentationChanged = [this] { RefreshAddressPresentation(); };
         address->newTab.activate = [this](hstring const& id) {
             if (address->startupShortcut) {
@@ -642,6 +723,40 @@ struct Pane {
                                   ((GetKeyState(VK_SHIFT) & 0x8000) ? 4 : 0);
             action.SetNamedValue(L"modifiers", NativeAddress::JValue::CreateNumberValue(modifiers));
             Enqueue(NativeShellCore::NavigationAction, 0, 0, action.Stringify());
+        };
+        address->newTab.editShortcut = [this](NativeAddress::JObject const& edit) {
+            if (address->startupShortcut) return;
+            NativeAddress::JObject action = edit;
+            action.SetNamedValue(L"version", NativeAddress::JValue::CreateNumberValue(1));
+            action.SetNamedValue(L"command", NativeAddress::JValue::CreateStringValue(L"newtab-shortcut-edit"));
+            action.SetNamedValue(L"session", NativeAddress::JValue::CreateStringValue(address->session));
+            Enqueue(NativeShellCore::NavigationAction, 0, 0, action.Stringify());
+        };
+        address->newTab.requestImages = [this](std::vector<hstring> const& ids) {
+            if (address->startupShortcut) return;
+            NativeAddress::JObject action;
+            winrt::Windows::Data::Json::JsonArray list;
+            for (auto const& id : ids) list.Append(NativeAddress::JValue::CreateStringValue(id));
+            action.SetNamedValue(L"version", NativeAddress::JValue::CreateNumberValue(1));
+            action.SetNamedValue(L"command", NativeAddress::JValue::CreateStringValue(L"newtab-images"));
+            action.SetNamedValue(L"ids", list);
+            Enqueue(NativeShellCore::NavigationAction, 0, 0, action.Stringify());
+        };
+        address->newTab.editCard = [this](hstring const& card, bool hidden) {
+            if (address->startupShortcut) return;
+            NativeAddress::JObject action;
+            action.SetNamedValue(L"version", NativeAddress::JValue::CreateNumberValue(1));
+            action.SetNamedValue(L"command", NativeAddress::JValue::CreateStringValue(L"newtab-home-card"));
+            action.SetNamedValue(L"session", NativeAddress::JValue::CreateStringValue(address->session));
+            action.SetNamedValue(L"card", NativeAddress::JValue::CreateStringValue(card));
+            action.SetNamedValue(L"hidden", NativeAddress::JValue::CreateBooleanValue(hidden));
+            Enqueue(NativeShellCore::NavigationAction, 0, 0, action.Stringify());
+        };
+        address->newTab.openMenu = [this](Controls::Button const& source, hstring const& root) {
+            auto& menu = address->navigation->productMenu;
+            if (!menu.enabled) return false;
+            menu.OpenFrom(source, root, true);
+            return true;
         };
         address->navigation->ownerHwnd = parent;
         windowDrag.windowCaption.SetToolbarSurface(address->toolbarSurface, address->toolbarRoot);
@@ -763,9 +878,8 @@ struct Pane {
     // Resolved once and kept, because Translate runs for every window message
     // in the browser process and both are fixed for this pane's life. Deriving
     // them per message cost two WinRT property calls plus an interop call, and
-    // three more WinRT calls before the popup list: measured over one
-    // integration run, caching them took message translation from 504ms to
-    // 297ms across about 102,000 messages, 5.0us to 2.9us each.
+    // three more WinRT calls before the popup list. Caching avoids those calls
+    // on the message pump.
     HWND childWindow{};
     Microsoft::UI::Content::ContentIsland contentIsland{nullptr};
     // Whether the host currently has the queue blocked, and how many times it
@@ -917,6 +1031,7 @@ struct Pane {
         externalDropRevoker.revoke();
         source.SystemBackdrop(nullptr);
         source.Content(nullptr);
+        themeGlow.Detach();
         if (strip) strip->SetLeadingControl(nullptr);
         address.reset();
         strip.reset();
@@ -958,7 +1073,13 @@ struct Pane {
         NativeTabMenu::Object action;
         action.SetNamedValue(L"kind", NativeTabMenu::Value::CreateStringValue(L"close"));
         action.SetNamedValue(L"tab", NativeTabMenu::Value::CreateNumberValue(id));
-        Enqueue(NativeShellCore::CloseTab, id, tabMenu.StateRevision(), action.Stringify());
+        const auto request = Enqueue(NativeShellCore::CloseTab, id, tabMenu.StateRevision(), action.Stringify());
+        if (strip && strip->mouseCloseTab == id) {
+            if (request)
+                strip->mouseCloseRequestId = request;
+            else
+                strip->ReleaseMouseClose();
+        }
     }
     void QueueNewTab() {
         NativeTabMenu::Object action;
@@ -968,7 +1089,17 @@ struct Pane {
     // ShellCore has already reconciled tab/address/mode bookkeeping when each
     // outcome was recorded. Deliver the remaining surface-specific effects.
     void ReconcileOutcomes() {
-        shell.TakeOutcomes();  // Diagnostic reports do not own cleanup anymore.
+        auto outcomes = shell.TakeOutcomes();
+        if (strip && strip->mouseCloseRequestId) {
+            for (size_t i = 0; i < outcomes.size(); ++i) {
+                if (outcomes[i].id != strip->mouseCloseRequestId) continue;
+                if (outcomes[i].outcome == NativeShellCore::Completed)
+                    strip->mouseCloseAnswered = true;
+                else
+                    strip->ReleaseMouseClose();
+                break;
+            }
+        }
         if (startupRender) return;
         if (strip) {
             strip->ReconcileTransfers();
@@ -1090,6 +1221,35 @@ struct Pane {
     }
     uint32_t ModelRevision() const { return shell.ModelRevision(); }
 
+    // Firefox's digest of what it last published against what the strip shows.
+    // ShellCore compares and confirms. It reports counts and revisions to Firefox
+    // for any outcome other than a match and records confirmed mismatches.
+    void CheckDivergence(ShellStripDigest const& expected, uint32_t check) {
+        if (!strip || !shell) return;
+        const bool busy = startupRender || strip->DivergenceBusy() || shell.SelectionPending(tabMenu.StateRevision());
+        const auto shown = busy ? ShellStripDigest{} : strip->ShownDigest(shell.ModelRevision());
+        uint32_t outcome{}, mask{};
+        if (shell_core_divergence_check(shell.core, &expected, &shown, busy, &outcome, &mask) != SHELL_STATUS_OK ||
+            outcome == SHELL_DIVERGENCE_OUTCOME_MATCH)
+            return;
+        if (outcome == SHELL_DIVERGENCE_OUTCOME_REPORT)
+            FennDiagnostics::Note("divergence-strip", mask, (uint64_t(expected.tabs) << 32) | uint64_t(shown.tabs));
+        static constexpr const wchar_t* names[] = {L"match", L"busy", L"suspect", L"report", L"reported"};
+        using JValue = Windows::Data::Json::JsonValue;
+        NativeTabMenu::Object event;
+        event.Insert(L"kind", JValue::CreateStringValue(L"strip-divergence"));
+        event.Insert(L"check", JValue::CreateNumberValue(check));
+        event.Insert(L"outcome", JValue::CreateStringValue(outcome < 5 ? names[outcome] : L"match"));
+        event.Insert(L"mask", JValue::CreateNumberValue(mask));
+        event.Insert(L"tabRevision", JValue::CreateNumberValue(shown.tab_revision));
+        event.Insert(L"stripRevision", JValue::CreateNumberValue(shown.strip_revision));
+        event.Insert(L"tabs", JValue::CreateNumberValue(shown.tabs));
+        event.Insert(L"groups", JValue::CreateNumberValue(shown.groups));
+        event.Insert(L"hasLayout", JValue::CreateBooleanValue(shown.has_layout));
+        event.Insert(L"hasSelected", JValue::CreateBooleanValue(shown.selected != 0));
+        Enqueue(NativeShellCore::StripAction, 0, strip->presentationRevision, event.Stringify());
+    }
+
     // Turn the model's change records into the smallest native work that shows
     // them. One changed title is one row update, whatever the tab count.
     void ApplyChanges() {
@@ -1192,6 +1352,11 @@ struct Pane {
         strip->preview = [this](hstring const& action) {
             Enqueue(NativeShellCore::StripPreview, 0, strip->presentationRevision, action);
         };
+        strip->pointerInStrip = [this] {
+            POINT cursor{};
+            auto bounds = StripScreenBounds();
+            return GetCursorPos(&cursor) && PtInRect(&bounds, cursor);
+        };
         strip->select = [this](uint32_t id) { QueueStripSelection(id); };
         strip->close = [this](uint32_t id) { QueueClose(id); };
         strip->add = [this] { QueueNewTab(); };
@@ -1207,6 +1372,12 @@ struct Pane {
             if (addressSource && navigationBackdrop) SetBackdrop(addressSource, kind);
         };
         strip->applyBackdrop(strip->backdrop);
+        if (auto* host = NativeWindowHost::Get(hwnd); host && host->root && !NativeThemeGlow::Current().Off(L"layer"))
+            themeGlow.Attach(host->root);
+        ApplyThemeSheet();
+        if (GetEnvironmentVariableW(L"FENN_PANE_DIAGNOSTICS", nullptr, 0))
+            SetPropW(hwnd, L"Fenn.DiagnosticThemeGlow",
+                     reinterpret_cast<HANDLE>(uintptr_t(themeGlow.Attached() ? 1 : 2)));
         windowDrag.Open(hwnd, strip.get());
         // Subscribe after XAML installs its default target, before showing
         // the island. SetTarget substitutes a rejecting target at the system
@@ -1411,6 +1582,9 @@ void AbortDragSession() noexcept {
     // OS resources cannot depend on fallible XAML cleanup. Destroy the
     // detached preview first, while its exact HWND is still owned here.
     DestroyTearoffWindow(session);
+    if (session.bookmarkWindow) try {
+            NativeBookmarksToolbar::CancelHover(session.bookmarkWindow);
+        } catch (...) {}
     if (session.sourceHwnd && GetCapture() == session.sourceHwnd) ReleaseCapture();
     if (session.hoverPanel) try {
             session.hoverPanel->ResetPreview();
@@ -1544,7 +1718,7 @@ winrt::fire_and_forget RenderVisualTearoffAsync(UIElement visual, HWND popup, st
     session.tearoffHeight = height;
 }
 
-void ShowOrMoveTearoff(TabDragSession& session, POINT screenPoint) {
+void ShowOrMoveTearoff(TabDragSession& session, POINT screenPoint, std::optional<LONG> top = std::nullopt) {
     if (!session.tearoffWindow) {
         if (!CreateTearoffWindow(session)) return;
         if (session.listVisual)
@@ -1554,7 +1728,7 @@ void ShowOrMoveTearoff(TabDragSession& session, POINT screenPoint) {
                                std::weak_ptr<int>(session.lifetime));
     }
     if (!session.tearoffBitmap) return;
-    POINT topLeft{screenPoint.x - session.tearoffWidth / 2, screenPoint.y - session.tearoffHeight / 2};
+    POINT topLeft{screenPoint.x - session.tearoffWidth / 2, top.value_or(screenPoint.y - session.tearoffHeight / 2)};
     TabDragImage::PaintDragVisual(session.tearoffWindow, session.tearoffBitmap, session.tearoffWidth,
                                   session.tearoffHeight, topLeft);
 }
@@ -1850,6 +2024,31 @@ void TickDragSession() {
     // the source alone can't tell "moved to a horizontally different
     // window" from "still over my own strip").
     auto* panel = UpdateAllTabsDragTarget(session, screenPoint);
+    auto* bar = panel ? nullptr : NativeBookmarksToolbar::FindWindow(VisibleRootAt(screenPoint));
+    if (bar && !bar->Contains(bar->LocalPoint(screenPoint))) bar = nullptr;
+    if (session.bookmarkWindow && (!bar || session.bookmarkWindow != bar->window)) {
+        NativeBookmarksToolbar::CancelHover(session.bookmarkWindow);
+        session.bookmarkWindow = nullptr;
+    }
+    if (bar) {
+        SetDragHoverStrip(session, nullptr);
+        session.sourceStrip->CloseDragGap();
+        auto local = bar->LocalPoint(screenPoint);
+        const auto belowRow =
+            screenPoint.y +
+            LONG(std::ceil((bar->root.ActualHeight() - local.Y + 2) * bar->root.XamlRoot().RasterizationScale()));
+        ShowOrMoveTearoff(session, screenPoint, belowRow);
+        if (!buttonDown || session.bookmarkWindow != bar->window || session.bookmarkPoint.x != screenPoint.x ||
+            session.bookmarkPoint.y != screenPoint.y) {
+            session.bookmarkWindow = bar->window;
+            session.bookmarkPoint = screenPoint;
+            bar->SendDrag(buttonDown ? L"tab-over" : L"tab-drop",
+                          winrt::to_hstring(session.sourceStrip->windowDragSession),
+                          winrt::to_hstring(session.sourceId), bar->LocalPoint(screenPoint), 0);
+        }
+        if (!buttonDown) AbortDragSession();
+        return;
+    }
     if (panel) {
         SetDragHoverStrip(session, nullptr);
         session.sourceStrip->CloseDragGap();
@@ -2241,16 +2440,21 @@ HRESULT WINAPI UpdateAddress(HWND hwnd, const RECT* rect, BOOL visible) noexcept
         if (!pane.addressIsland && pane.address->root.XamlRoot())
             pane.addressIsland = pane.address->root.XamlRoot().ContentIsland();
         auto site = pane.addressSource.SiteBridge();
-        if (!pane.addressBoundsApplied || !EqualRect(&pane.addressBounds, rect)) {
-            site.MoveAndResize({rect->left, rect->top, rect->right - rect->left, rect->bottom - rect->top});
-            pane.addressBounds = *rect;
-            pane.addressBoundsApplied = true;
-        }
+        // RefreshAddressPresentation moves the site once, to its final size
+        // (the toolbar row, or the whole page while the new tab is presented).
+        NativeWindowHost::FocusTrace("update-address",
+                                     !EqualRect(&pane.addressBounds, rect) | (pane.addressShown ? 0 : 2));
+        pane.addressBounds = *rect;
+        pane.addressBoundsApplied = true;
         NativeWindowHost::KeepOrder(hwnd);
-        site.Show();
+        // As for the strip: showing an already visible site is not free.
+        if (!pane.addressShown) {
+            site.Show();
+            pane.addressShown = true;
+        }
         pane.RefreshAddressPresentation();
         pane.ApplyPageRegion();
-        pane.address->PlacePopup();
+        pane.address->SchedulePopupPlacement();
         return S_OK;
     } catch (...) {
         const auto error = to_hresult();
@@ -2276,6 +2480,8 @@ HRESULT WINAPI FocusAddress(HWND hwnd, BOOL selectAll) noexcept {
         if (found == state().panes.end() || !found->second->addressSource) return E_NOT_VALID_STATE;
         auto& pane = *found->second;
         pane.address->interaction.Interrupt(false);
+        // Focus lands in the editor's final place, never mid entry motion.
+        pane.address->StopEditorMotion();
         pane.address->firefoxFocusRequest = !pane.address->EditorOwned();
         pane.addressSource.NavigateFocus(XamlSourceFocusNavigationRequest(XamlSourceFocusNavigationReason::First));
         if (!pane.address->field.Focus(FocusState::Programmatic)) return E_FAIL;
@@ -2285,6 +2491,35 @@ HRESULT WINAPI FocusAddress(HWND hwnd, BOOL selectAll) noexcept {
         return to_hresult();
     }
 }
+// The bug-capture shortcut, the product menu item and Firefox's own key all land
+// here. The native half is written first and synchronously; Firefox is then asked
+// to add its half under the same id, so a hung Firefox still leaves the native
+// half.
+void RequestBugCapture(HWND hwnd, bool privateWindow, const char* source) noexcept {
+    try {
+        const DWORD engine =
+            NativeWindowHost::RemoteEnginePid ? NativeWindowHost::RemoteEnginePid : GetCurrentProcessId();
+        const auto id = NativeBugCapture::Capture({hwnd, engine, privateWindow, source});
+        if (id.empty()) return;
+        auto found = state().panes.find(hwnd);
+        if (found == state().panes.end()) return;
+        auto& address = found->second->address;
+        if (!address || !address->navigation || !address->navigation->activate) return;
+        address->navigation->activate((L"product:bug-capture-" + id).c_str(), 0,
+                                      address->navigation->productMenu.button);
+    } catch (...) {}
+}
+const bool bugCaptureMenu = [] {
+    NativeProductMenu::captureBug = [](Controls::Button const& button) {
+        for (auto const& [hwnd, pane] : state().panes)
+            if (pane->address && pane->address->navigation &&
+                SameObject(pane->address->navigation->productMenu.button, button)) {
+                RequestBugCapture(hwnd, false, "native-menu");
+                return;
+            }
+    };
+    return true;
+}();
 // Publication only, since v12: nothing native travels back through this call.
 // Every native intent -- menu transitions, selection, and the strip's own
 // gestures -- is queued and drained through the request path instead.
@@ -2300,6 +2535,38 @@ HRESULT WINAPI SyncTabMenu(HWND hwnd, const wchar_t* input) noexcept {
         auto& pane = *found->second;
         if (snapshot.HasKey(L"startupPagePainted")) {
             EndPageHold(hwnd);
+            return S_OK;
+        }
+        if (snapshot.HasKey(L"diagnosticCapture")) {
+            if (snapshot.Size() != 3 || snapshot.GetNamedNumber(L"version") != 2 ||
+                !snapshot.GetNamedBoolean(L"publishOnly", false))
+                return E_INVALIDARG;
+            const auto request = snapshot.GetNamedObject(L"diagnosticCapture");
+            RequestBugCapture(hwnd, request.GetNamedBoolean(L"private", true),
+                              request.GetNamedString(L"source", L"") == L"menu" ? "firefox-menu" : "firefox-key");
+            return S_OK;
+        }
+        if (snapshot.HasKey(L"divergenceCheck")) {
+            if (snapshot.Size() != 3 || snapshot.GetNamedNumber(L"version") != 2 ||
+                !snapshot.GetNamedBoolean(L"publishOnly", false))
+                return E_INVALIDARG;
+            const auto check = snapshot.GetNamedObject(L"divergenceCheck");
+            auto number = [&](wchar_t const* key) {
+                const auto value = check.GetNamedNumber(key);
+                if (!std::isfinite(value) || value < 0 || value > UINT32_MAX || std::floor(value) != value)
+                    throw hresult_invalid_argument();
+                return uint32_t(value);
+            };
+            ShellStripDigest expected{};
+            expected.tab_revision = number(L"tabRevision");
+            expected.strip_revision = number(L"stripRevision");
+            expected.tabs = number(L"tabs");
+            expected.tab_hash = number(L"tabHash");
+            expected.selected = number(L"selected");
+            expected.groups = number(L"groups");
+            expected.layout_hash = number(L"layoutHash");
+            expected.has_layout = check.GetNamedBoolean(L"hasLayout");
+            pane.CheckDivergence(expected, number(L"check"));
             return S_OK;
         }
         if (snapshot.HasKey(L"strip")) {
@@ -2335,6 +2602,16 @@ HRESULT WINAPI SyncTabMenu(HWND hwnd, const wchar_t* input) noexcept {
                 return E_INVALIDARG;
             pane.strip->groupHeader.core = pane.shell.core;
             pane.strip->groupHeader.Apply(snapshot.GetNamedObject(L"groupHeader"));
+            return S_OK;
+        }
+        if (snapshot.HasKey(L"homeImages")) {
+            // Home's images, sent once each by ID ahead of the snapshots that
+            // name them. Without an address host they are dropped; the page
+            // asks for them again when it needs them.
+            if (snapshot.Size() != 3 || snapshot.GetNamedNumber(L"version") != 2 ||
+                !snapshot.GetNamedBoolean(L"publishOnly", false))
+                return E_INVALIDARG;
+            if (pane.address) pane.address->newTab.AddImages(snapshot.GetNamedObject(L"homeImages"));
             return S_OK;
         }
         if (snapshot.HasKey(L"tabPreview")) {
@@ -2531,6 +2808,8 @@ HRESULT WINAPI PostedSyncTabMenu(HWND hwnd, const wchar_t* input) noexcept {
                 if (snapshot.HasKey(L"strip")) {
                     channel = L"strip";
                     delta = snapshot.GetNamedObject(L"strip").GetNamedNumber(L"base", 0) != 0;
+                } else if (snapshot.HasKey(L"divergenceCheck")) {
+                    channel = L"divergence";
                 } else if (snapshot.HasKey(L"groupCreation")) {
                     channel = L"groupCreation";
                     request =
@@ -3028,8 +3307,10 @@ HRESULT PublishStartupPresentation(HWND hwnd, Windows::Data::Json::JsonObject co
     presenter->blocked = blocked ? unavailable : hstring{};
     presenter->Recovery(recovery, recoveryAction, blocked && recoverable, message.GetNamedString(L"session"),
                         message.GetNamedString(L"revision"));
-    if (pane.address->field.PlaceholderText() != address) pane.address->field.PlaceholderText(address);
-    Microsoft::UI::Xaml::Automation::AutomationProperties::SetName(pane.address->field, address);
+    if (presenter->cachedPlaceholder.empty()) {
+        if (pane.address->field.PlaceholderText() != address) pane.address->field.PlaceholderText(address);
+        Microsoft::UI::Xaml::Automation::AutomationProperties::SetName(pane.address->field, address);
+    }
     auto stripLabels = pane.strip->labels;
     stripLabels.newTab = labels.newTab;
     stripLabels.newTabTip = labels.newTab;
@@ -3145,12 +3426,57 @@ HRESULT PrepareInteractiveStartup(HWND hwnd, const wchar_t* profile, const wchar
                 presenter->toolbarPreview = initialPresentation.GetNamedObject(L"toolbar");
                 pane.address->navigation->StartupLayout(presenter->toolbarPreview);
             }
-            // Only this launch's live answer (never the labels cache) offers the page.
-            if (initialPresentation.HasKey(L"newTab") && initialPresentation.GetNamedValue(L"newTab").ValueType() ==
-                                                             Windows::Data::Json::JsonValueType::Object) {
-                presenter->newTabPreview =
-                    NativeNewTabPage::ReadStartup(profile, initialPresentation.GetNamedObject(L"newTab"));
-                presenter->PresentNewTab();
+            // Place New Tab where Firefox's first strip publication will.
+            if (initialPresentation.HasKey(L"strip")) {
+                const auto name = initialPresentation.GetNamedObject(L"strip").GetNamedString(L"groupReach");
+                float reach{};
+                if (shell_core_strip_group_reach(reinterpret_cast<const uint16_t*>(name.c_str()), name.size(),
+                                                 &reach) == SHELL_STATUS_OK &&
+                    pane.strip->groupReach != reach) {
+                    pane.strip->groupReach = reach;
+                    pane.strip->ApplyAddSpacing();
+                }
+            }
+        }
+        // Only this launch's own presentation offers the page, never a cache. Read
+        // the raw text: a locale-only hint resolves to the labels cache above.
+        if (presentation) {
+            Windows::Data::Json::JsonObject offer{nullptr};
+            try {
+                offer = Windows::Data::Json::JsonObject::Parse(presentation);
+            } catch (...) {}
+            if (offer && offer.HasKey(L"newTab") &&
+                offer.GetNamedValue(L"newTab").ValueType() == Windows::Data::Json::JsonValueType::Object) {
+                auto& pane = *state().panes.at(hwnd);
+                auto presenter = std::static_pointer_cast<LocalStartup::Presenter>(pane.startupPresenter);
+                presenter->newTabPreview = NativeNewTabPage::ReadStartup(profile, offer.GetNamedObject(L"newTab"),
+                                                                         offer.GetNamedString(L"locale", L""));
+                // Firefox's empty-field presentation for the default page: its
+                // placeholder and search-engine icon (inert until it connects).
+                if (presenter->newTabPreview.HasKey(L"startupAddress")) {
+                    auto cached = presenter->newTabPreview.GetNamedObject(L"startupAddress");
+                    const auto placeholder = cached.GetNamedString(L"placeholder");
+                    if (!placeholder.empty()) {
+                        presenter->cachedPlaceholder = placeholder;
+                        pane.address->field.PlaceholderText(placeholder);
+                        Microsoft::UI::Xaml::Automation::AutomationProperties::SetName(pane.address->field,
+                                                                                       placeholder);
+                    }
+                    if (cached.HasKey(L"mode") &&
+                        cached.GetNamedValue(L"mode").ValueType() == Windows::Data::Json::JsonValueType::Object) {
+                        auto mode = cached.GetNamedObject(L"mode");
+                        auto& switcher = pane.address->mode;
+                        switcher.image.Source(NativeJson::DecodeImage(mode.GetNamedObject(L"image")));
+                        switcher.image.Visibility(Visibility::Visible);
+                        switcher.symbol.Visibility(Visibility::Collapsed);
+                        if (switcher.symbolHost) switcher.symbolHost.Visibility(Visibility::Collapsed);
+                        switcher.StartupLook();
+                        if (!mode.GetNamedString(L"label", L"").empty())
+                            Microsoft::UI::Xaml::Automation::AutomationProperties::SetName(
+                                switcher.button, mode.GetNamedString(L"label"));
+                    }
+                }
+                presenter->Refresh(false);
             }
         }
         // Finish the initial control layout before asking Windows to show its
@@ -3245,9 +3571,13 @@ HRESULT ShowInteractiveStartup(HWND hwnd, const wchar_t* profile, const wchar_t*
             BOOL disable = TRUE;
             DwmSetWindowAttribute(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, &disable, sizeof(disable));
         }
-        ShowWindow(hwnd, GetPropW(hwnd, L"Fenn.NativeStartupMaximized")
+        const int show = GetPropW(hwnd, L"Fenn.NativeStartupMaximized")
                              ? SW_SHOWMAXIMIZED
-                             : (keepInactive ? SW_SHOWNOACTIVATE : SW_SHOWNORMAL));
+                             : (keepInactive ? SW_SHOWNOACTIVATE : SW_SHOWNORMAL);
+        if (keepInactive)
+            ShowWindow(hwnd, show);
+        else
+            NativeWindowHost::ShowRequestingForeground(hwnd, show);
         if (skipOpenTransition) {
             BOOL disable = FALSE;
             DwmSetWindowAttribute(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, &disable, sizeof(disable));
@@ -3376,6 +3706,15 @@ void InstallKeyRouting(HWND window) {
                 pane->second->address->navigation &&
                 pane->second->address->navigation->customization.DismissOnEscape()) {
                 args.Handled(true);
+                return;
+            }
+            // Ctrl+Alt+Shift+B: native state first, without moving focus. With
+            // the page focused Firefox's own key requests the same capture.
+            if (args.Key() == Windows::System::VirtualKey::B && !status.WasKeyDown &&
+                (GetKeyState(VK_CONTROL) & 0x8000) && (GetKeyState(VK_MENU) & 0x8000) &&
+                (GetKeyState(VK_SHIFT) & 0x8000)) {
+                args.Handled(true);
+                RequestBugCapture(window, false, "native-key");
                 return;
             }
             if ((pane->second->startupKey && pane->second->startupKey(message)) ||
@@ -3551,10 +3890,12 @@ static HRESULT WINAPI TestStartupDraft(HWND hwnd, uint32_t operation, const wcha
                                               [&](auto const& entry) { return entry.second == draft; });
                 require(row != local->drafts.end());
                 pane.strip->close(row->first);
-                require(local->Run(0) && !local->view.tabs && pane.address->field.IsReadOnly());
+                require(local->Run(0) && !local->view.tabs && pane.address->startupLocked &&
+                        !pane.address->field.IsReadOnly());
             } else if (operation == 12) {
-                require(local->browserEditor && !pane.address->field.IsReadOnly() && !pane.address->startupEdit &&
-                        !pane.address->startupSubmit && pane.address->field.Text() == text);
+                require(local->browserEditor && !pane.address->field.IsReadOnly() && !pane.address->startupLocked &&
+                        !pane.address->startupEdit && !pane.address->startupSubmit &&
+                        pane.address->field.Text() == text);
             } else if (operation == 13) {
                 const auto browser = std::stoull(text);
                 const auto row = std::find_if(local->browsers.begin(), local->browsers.end(),
@@ -3588,8 +3929,8 @@ static HRESULT WINAPI TestStartupDraft(HWND hwnd, uint32_t operation, const wcha
                 pane.address->Edit();
             } else if (operation == 19) {
                 require(!local->browserEditor && local->sameControls() && !pane.address->field.IsReadOnly() &&
-                        pane.address->field.Text() == text && pane.address->field.SelectionStart() == 2 &&
-                        pane.address->field.SelectionLength() == 3);
+                        !pane.address->startupLocked && pane.address->field.Text() == text &&
+                        pane.address->field.SelectionStart() == 2 && pane.address->field.SelectionLength() == 3);
             } else if (operation == 20) {
                 const auto state = pane.shell.AddressState();
                 *pending =
@@ -3685,9 +4026,13 @@ extern "C" __declspec(dllexport) HRESULT WINAPI WinUIPaneTestLocalStartup(void(W
             require(pane.strip->startupPresentation && pane.strip->rows.size() == 1);
             auto& nav = *pane.address->navigation;
             require(nav.startupControls == std::vector<hstring>{L"back", L"address", L"extensions", L"profile"});
-            require(nav.productMenu.button.Visibility() == Visibility::Visible && !nav.productMenu.button.IsEnabled());
+            // Controls look as on a live new tab (only Back unavailable here) but
+            // act on nothing until Firefox publishes command state.
+            require(nav.productMenu.button.Visibility() == Visibility::Visible && nav.productMenu.button.IsEnabled());
             require(!nav.productMenu.enabled && nav.productMenu.model.Size() == 0);
-            require(pane.address->root.Margin().Left == 8 && pane.address->root.Margin().Top == 4);
+            require(nav.startupLook && !nav.buttons[0].IsEnabled() && nav.buttons[3].IsEnabled() &&
+                    nav.buttons[4].IsEnabled());
+            require(pane.address->root.Margin().Left == 0 && pane.address->root.Margin().Top == 0);
             auto* host = NativeWindowHost::Get(hwnd);
             require(host->startupPageBackground && !host->startupPageBackground.IsHitTestVisible());
             require(GetPropW(hwnd, L"Fenn.NativeBackdrop") != nullptr);

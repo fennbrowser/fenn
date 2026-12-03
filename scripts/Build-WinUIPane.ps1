@@ -1,13 +1,15 @@
-param([switch]$Stage, [switch]$Restore, [switch]$Test, [switch]$ContractTest,
+param([switch]$Rebuild, [switch]$Stage, [switch]$Restore, [switch]$Test, [switch]$ContractTest,
       [switch]$AddressTest, [switch]$MenuTest, [switch]$TabStripTest)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'Enter-DevEnvironment.ps1')
-$installation = & 'C:/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe' -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+$installation = & 'C:/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe' -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
 if ($Restore) {
     & (Join-Path $projectRoot 'artifacts/setup/nuget.exe') restore (Join-Path $projectRoot 'native/WinUIPane/packages.config') -PackagesDirectory (Join-Path $projectRoot '.cache/nuget/native') -Source https://api.nuget.org/v3/index.json -NonInteractive
     if ($LASTEXITCODE) { exit $LASTEXITCODE }
 }
-& (Join-Path $installation 'MSBuild/Current/Bin/MSBuild.exe') (Join-Path $projectRoot 'native/WinUIPane/FennPane.vcxproj') /m:2 /p:Configuration=Release /p:Platform=x64 /verbosity:minimal
+$target = if ($Rebuild) { '/t:Rebuild' } else { '/t:Build' }
+if ($Rebuild) { Clear-ShellCoreBuild }
+& (Join-Path $installation 'MSBuild/Current/Bin/MSBuild.exe') (Join-Path $projectRoot 'native/WinUIPane/FennPane.vcxproj') $target /m:2 /p:Configuration=Release /p:Platform=x64 /verbosity:minimal
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 $output = Join-Path $projectRoot 'build/winui-pane/x64/Release'
 # Framework-dependent on Microsoft.WindowsAppRuntime.2: hosts join the shared
@@ -38,7 +40,7 @@ if ($Test -or $ContractTest -or $AddressTest -or $MenuTest -or $TabStripTest) {
     if ($ContractTest) {
         # Hosted CI has no interactive desktop. This production-DLL lane uses
         # programmatic ABI/lifecycle/accessibility contracts only; physical
-        # SendInput suites continue to run through Invoke-UiaTestVM.ps1.
+        # SendInput suites require a separate interactive desktop.
         $productionDll = (Resolve-Path (Join-Path $output 'FennPane.dll')).Path
         & (Join-Path $output 'PaneContractTests.exe') $productionDll
         if ($LASTEXITCODE) { exit $LASTEXITCODE }
