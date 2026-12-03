@@ -6,6 +6,7 @@ version = 4
 name = "fenn-shell-core"
 version = "0.1.0"
 dependencies = [
+ "presentation-core",
  "serde_json",
  "shell-transport",
 ]
@@ -17,6 +18,10 @@ version = "1.0.15"
 [[package]]
 name = "memchr"
 version = "2.7.4"
+
+[[package]]
+name = "presentation-core"
+version = "0.1.0"
 
 [[package]]
 name = "proc-macro2"

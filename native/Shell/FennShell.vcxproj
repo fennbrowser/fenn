@@ -179,6 +179,7 @@
          tracking, but MSBuild needs to know when to call it at all. -->
     <ShellCoreSource Include="$(ShellCoreDir)Cargo.toml;$(ShellCoreDir)Cargo.lock" />
     <ShellCoreSource Include="$(ShellCoreDir)shell-transport\Cargo.toml;$(ShellCoreDir)shell-transport\src\**\*.rs" />
+    <ShellCoreSource Include="$(ShellCoreDir)presentation-core\Cargo.toml;$(ShellCoreDir)presentation-core\src\**\*.rs" />
     <ShellCoreSource Include="$(ShellCoreDir)src\**\*.rs" />
   </ItemGroup>
   <Target Name="BuildShellCore" BeforeTargets="ClCompile" Inputs="@(ShellCoreSource)" Outputs="$(ShellCoreLib)">
