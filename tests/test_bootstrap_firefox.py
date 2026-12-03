@@ -176,13 +176,15 @@ class BootstrapTests(BootstrapFixture, unittest.TestCase):
 
 
     def test_failed_fast_checks_leave_failure_report_and_source(self):
-        (self.project / "fenn.py").write_text("raise SystemExit(7)\n")
+        custom = Path("scripts/selected-checks.py")
+        (self.project / custom.parent).mkdir()
+        (self.project / custom).write_text("import sys\nassert sys.argv[1:] == ['fast']\nraise SystemExit(7)\n")
         bootstrap.git(self.project, "init")
         bootstrap.git(self.project, "add", ".")
         self.commit(self.project)
         destination = self.root / "failed verification"
         with self.assertRaisesRegex(RuntimeError, "fast checks failed"):
-            bootstrap.verify(self.project, destination, self.source)
+            bootstrap.verify(self.project, destination, self.source, fast_check_script=custom)
         report = json.loads((destination / "artifacts/reconstruction.json").read_text())
         self.assertEqual(report["status"], "failed")
         self.assertEqual(report["fast_exit_code"], 7)
