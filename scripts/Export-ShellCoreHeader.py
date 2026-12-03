@@ -33,7 +33,6 @@ def find_cbindgen():
     if shared:
         candidates.append(pathlib.Path(shared) / "mozbuild" / "cbindgen" / "cbindgen.exe")
     candidates.append(ROOT / ".cache" / "mozbuild" / "cbindgen" / "cbindgen.exe")
-    candidates.append(ROOT.parent / "firefox-winui" / ".cache" / "mozbuild" / "cbindgen" / "cbindgen.exe")
     for candidate in candidates:
         if candidate.exists():
             return candidate

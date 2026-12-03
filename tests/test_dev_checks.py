@@ -143,6 +143,25 @@ class DevChecksTests(unittest.TestCase):
 
 
 class PythonFastTests(unittest.TestCase):
+    def test_selective_discovery_does_not_import_other_test_modules(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            tests = root / "tests"
+            tests.mkdir()
+            (tests / "test_selected_fixture.py").write_text(
+                "import unittest\nclass Selected(unittest.TestCase):\n    def test_example(self): pass\n")
+            (tests / "test_unselected_fixture.py").write_text("raise AssertionError('unexpected import')\n")
+            result = subprocess.run(
+                [sys.executable, "-B", python_fast.__file__, "test_selected_fixture"],
+                cwd=root, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("1 discovered, 1 reported", result.stdout)
+            result = subprocess.run(
+                [sys.executable, "-B", python_fast.__file__, "test_missing_fixture"],
+                cwd=root, capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Missing Python test modules", result.stderr)
+
     def test_coverage_rejects_missing_duplicate_and_failed_reports(self):
         expected = {"module": ["one", "two"]}
         outcomes = [["one", [["passed"]]], ["two", [["skipped", "fixture"]]]]

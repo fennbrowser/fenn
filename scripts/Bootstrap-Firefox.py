@@ -166,7 +166,7 @@ def prepare(root, reference=None, sparse=False):
                            "aside before retrying. No automatic reset, deletion or resume was attempted.") from error
 
 
-def verify(root, destination, reference=None, sparse=False):
+def verify(root, destination, reference=None, sparse=False, fast_check_script=None):
     revision = git(root, "rev-parse", "HEAD")
     reserve(destination)
     report = {"project_commit": revision, "destination": str(destination), "status": "failed"}
@@ -187,7 +187,7 @@ def verify(root, destination, reference=None, sparse=False):
         temporary.mkdir(parents=True)
         env.update(TMP=str(temporary), TEMP=str(temporary), TMPDIR=str(temporary))
         log = destination / "artifacts/fast-checks.log"
-        command = ["fenn.py", "check", "fast"]
+        command = [str(fast_check_script), "fast"] if fast_check_script else ["fenn.py", "check", "fast"]
         print(f"Working directory: {destination}\nRunning: python {' '.join(command)}\nOutput: {log}", flush=True)
         with log.open("w", encoding="utf-8") as output:
             result = subprocess.run([sys.executable, *command],
@@ -214,15 +214,20 @@ def main():
     parser.add_argument("--destination", type=Path, help="New verification project directory (verify only)")
     parser.add_argument("--sparse", action="store_true",
                         help="Check out only the Firefox directories the fast checks read (verify only; not buildable)")
+    parser.add_argument("--fast-check-script", type=Path,
+                        help="Run this checkout-relative Python script with 'fast' during verification")
     args = parser.parse_args()
     if args.mode == "prepare" and (args.destination or args.sparse):
         parser.error("--destination and --sparse are only supported for verify; prepare uses this project's upstream/firefox")
+    if args.fast_check_script and (args.mode != "verify" or args.fast_check_script.anchor
+                                  or ".." in args.fast_check_script.parts):
+        parser.error("--fast-check-script requires verify and a checkout-relative path")
     try:
         if args.mode == "prepare":
             prepare(ROOT, args.reference)
         else:
             destination = (args.destination or ROOT / "artifacts" / f"reconstruct-{uuid.uuid4().hex[:8]}").absolute()
-            verify(ROOT, destination, args.reference, args.sparse)
+            verify(ROOT, destination, args.reference, args.sparse, args.fast_check_script)
         return 0
     except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as error:
         print(f"FAIL: {error}", file=sys.stderr)

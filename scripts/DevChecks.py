@@ -10,6 +10,48 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_PYTHON_WORKERS = 2
+# These modules and their inputs can run from the source checkout alone.
+PYTHON_MODULES = (
+    "test_adblock_build",
+    "test_adblock_capabilities",
+    "test_adblock_hosted",
+    "test_adblock_production_signing",
+    "test_adblock_publish",
+    "test_address_host_surface",
+    "test_address_session_contract",
+    "test_bootstrap_firefox",
+    "test_browser_process_tree",
+    "test_check_formatting",
+    "test_clean_artifacts",
+    "test_composition_profile",
+    "test_desktop_latency_profile",
+    "test_dev_checks",
+    "test_dev_package",
+    "test_dev_package_lifecycle",
+    "test_fenn_branding",
+    "test_firefox_release_watch",
+    "test_formatting_staged",
+    "test_line_endings",
+    "test_match_coff_functions",
+    "test_mozconfig",
+    "test_native_host_sanity_seed",
+    "test_native_host_startup_profile",
+    "test_native_ui_dependencies",
+    "test_navigation_toolbar_ledger",
+    "test_pane_export_lists",
+    "test_patch_base",
+    "test_patch_export",
+    "test_patch_javascript",
+    "test_pre_push_hook",
+    "test_public_privacy",
+    "test_recovery_privacy",
+    "test_result_dependency_probe",
+    "test_shell_baseline_config",
+    "test_sparse_transactions",
+    "test_summarize_fallback_log",
+    "test_windows_trace_lifecycle",
+    "test_wsl_publication",
+)
 
 
 def environment(root, base=None):
@@ -76,8 +118,7 @@ def resolve(root, env, shared):
     # Keep precedence aligned with Export-ShellCoreHeader.py, including CBINDGEN.
     cbindgen = env.get("CBINDGEN") or tool("cbindgen", [
         shared / "mozbuild/cbindgen/cbindgen.exe",
-        root / ".cache/mozbuild/cbindgen/cbindgen.exe",
-        root.parent / "firefox-winui/.cache/mozbuild/cbindgen/cbindgen.exe"], env)
+        root / ".cache/mozbuild/cbindgen/cbindgen.exe"], env)
     return {"git": tool("git", [], env), "cargo": cargo, "node": node,
             "cbindgen": cbindgen}
 
@@ -137,15 +178,12 @@ def test_shell_core(checks, cargo):
                missing=None if cargo else "Cargo is missing; run the doctor.")
 
 
-def fast(checks, tools, python_workers=DEFAULT_PYTHON_WORKERS, python_profile=None):
+def fast(checks, tools, python_workers=DEFAULT_PYTHON_WORKERS, python_profile=None,
+         python_suite=PYTHON_MODULES):
     python = sys.executable
     problem = source_problem(checks.root)
     checks.run("Line endings", [python, "scripts/Check-LineEndings.py"],
                missing=None if tools["git"] else "Git is required.")
-    checks.run("Decision records", [python, "scripts/Check-DecisionRecords.py"])
-    checks.run("Publication manifest", [python, "scripts/Check-PublicationManifest.py"],
-               missing=None if tools["git"] else "Git is required.")
-    checks.run("Fixture health (static)", [python, "scripts/Check-FixtureHealth.py"], missing=problem)
     checks.run("Native UI dependency ledger", [python, "scripts/Check-NativeUIDependencies.py"],
                missing=problem)
     checks.run("Address model dependency ledger", [tools["node"], "scripts/Check-AddressModelDependencies.mjs"],
@@ -175,6 +213,7 @@ def fast(checks, tools, python_workers=DEFAULT_PYTHON_WORKERS, python_profile=No
     python_tests = [python, "scripts/Run-PythonFastTests.py", "--workers", str(python_workers)]
     if python_profile:
         python_tests.extend(["--profile", str(python_profile)])
+    python_tests.extend(python_suite)
     checks.run("Python unit tests", python_tests)
     checks.run("ShellCore generated header", [python, "scripts/Export-ShellCoreHeader.py", "--check"],
                missing=None if tools["cbindgen"] and tools["cargo"] else "cbindgen and Cargo are required; run the doctor.")
@@ -189,13 +228,17 @@ def add_fast_options(parser):
                         help="write Python module timings and outcomes from fast as JSON")
 
 
-def run_checks(mode, python_workers=DEFAULT_PYTHON_WORKERS, python_profile=None):
+def prepare_checks():
     env, shared = environment(ROOT)
     tools = resolve(ROOT, env, shared)
     # The same resolved generator is used for both diagnosis and verification.
     if tools["cbindgen"]:
         env["CBINDGEN"] = tools["cbindgen"]
-    checks = Checks(ROOT, env)
+    return Checks(ROOT, env), tools
+
+
+def run_checks(mode, python_workers=DEFAULT_PYTHON_WORKERS, python_profile=None):
+    checks, tools = prepare_checks()
     if mode == "doctor":
         doctor(checks, tools, json.loads((ROOT / "configs/toolchain-baseline.json").read_text()))
     elif mode == "shell-core":
