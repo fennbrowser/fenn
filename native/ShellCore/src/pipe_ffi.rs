@@ -1,9 +1,7 @@
 use crate::pipe::{self, Queue, ShellPipeBinding};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
-/// Keep credited frames plus return credits below each OS adapter route's slots.
-pub const SHELL_PIPE_FLIGHT_FRAMES: u32 = 4;
-pub const SHELL_PIPE_FLIGHT_BYTES: u32 = 4 * 1024 * 1024;
+pub use crate::pipe::{SHELL_PIPE_FLIGHT_BYTES, SHELL_PIPE_FLIGHT_FRAMES};
 
 fn guard(body: impl FnOnce() -> bool) -> bool {
     catch_unwind(AssertUnwindSafe(body)).unwrap_or(false)

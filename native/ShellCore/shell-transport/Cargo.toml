@@ -1,0 +1,7 @@
+[package]
+name = "shell-transport"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+publish = false
+description = "Framing, link sequencing, bounded pipe queues, and reconnect descriptors for the engine-shell transport."

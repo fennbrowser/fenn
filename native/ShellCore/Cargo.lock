@@ -7,6 +7,7 @@ name = "fenn-shell-core"
 version = "0.1.0"
 dependencies = [
  "serde_json",
+ "shell-transport",
 ]
 
 [[package]]
@@ -64,6 +65,10 @@ dependencies = [
  "serde_core",
  "zmij",
 ]
+
+[[package]]
+name = "shell-transport"
+version = "0.1.0"
 
 [[package]]
 name = "syn"
