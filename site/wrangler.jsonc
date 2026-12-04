@@ -4,6 +4,7 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "fenn-site",
   "compatibility_date": "2026-10-11",
+  "previews": {},
   "assets": {
     "directory": "./",
     // `/privacy/` serves `privacy/index.html`; unknown paths get Cloudflare's 404.
