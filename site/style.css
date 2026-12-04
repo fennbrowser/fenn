@@ -67,3 +67,5 @@ thead th { border-bottom-color: var(--muted); }
 @media (forced-colors: active) {
   header, footer, .note, pre, th, td { border-color: CanvasText; }
 }
+
+:root { --fenn-preview-test: verified-261-dec04; }
