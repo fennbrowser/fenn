@@ -1,5 +1,14 @@
 # Fenn
 
+> [!NOTE]
+> **Development update — December 2026**
+>
+> Fenn is under active development. We're restructuring the codebase into three independent projects — a cross-platform native UI framework, an embeddable web engine component, and the Fenn browser itself.
+>
+> While this work is underway, this public repository is unlikely to receive new commits for some time. Development continues privately, and we intend to publish all three projects once the transition is complete.
+>
+> We're also considering moving these projects to a new GitHub organization, `fennsoftware`. We'll share further updates here.
+
 Fenn is a web browser for Windows, based on Mozilla Firefox, that hosts native
 WinUI 3 controls (tabs, toolbar and address bar) inside Firefox's window while
 keeping Firefox responsible for browsing, security and policy.
