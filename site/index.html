@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Fenn Browser</title>
-<meta name="description" content="Fenn is a browser for Windows built on Firefox, with a native Windows interface. In development; no download yet.">
+<meta name="description" content="Fenn is a modern browser built on Firefox, with a native interface. In development; no download yet.">
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
@@ -19,8 +19,8 @@
   </div>
 </header>
 <main class="wrap">
-  <h1>A Firefox browser that looks like Windows</h1>
-  <p class="intro">Fenn runs Firefox's engine inside a native Windows window. The tab strip, toolbar, address bar and menus are built from WinUI, the same native controls that Settings and File Explorer use. Web pages and add-ons work just as they do in Firefox.</p>
+  <h1>A modern browser built on Firefox</h1>
+  <p class="intro">Fenn puts Firefox's engine inside a modern native application. Tabs, menus, the toolbar and the address bar use your system's own controls, while Firefox handles web pages, add-ons and browsing features.</p>
   <p class="note">Fenn is in development and hasn't been released. There's no download yet.</p>
 
   <figure class="shot">
@@ -33,16 +33,26 @@
 
   <h2>What's different</h2>
   <ul>
-    <li><strong>Native window.</strong> Fenn uses Windows' Mica backdrop, tinted by your wallpaper, along with Windows menus and Snap layouts. It follows your light, dark and contrast themes.</li>
+    <li><strong>Native interface.</strong> Fenn uses the system's own controls and follows your light, dark and contrast themes. On Windows, that includes WinUI controls, the Mica backdrop and Snap layouts.</li>
     <li><strong>Still Firefox underneath.</strong> Gecko, Firefox's engine, renders the web. Add-ons come from addons.mozilla.org, and Sync works with your Mozilla account.</li>
     <li><strong>Quiet by default.</strong> No telemetry upload, studies or experiments. No sponsored suggestions, shortcuts or New Tab stories, and no partner codes in your searches. The <a href="/privacy/">privacy page</a> explains what Fenn still connects to.</li>
     <li><strong>An optional ad blocker.</strong> Built in and off until you turn it on. It uses signed filter lists.</li>
     <li><strong>A compact layout.</strong> Tab groups, and a toolbar you rearrange by dragging buttons.</li>
-    <li><strong>Updates through Windows.</strong> Fenn will be available from the Microsoft Store and as a direct download, and Windows will keep it up to date.</li>
+    <li><strong>Updates through your system.</strong> On Windows, we plan to offer Fenn through the Microsoft Store and as a direct download, with Windows keeping it up to date.</li>
   </ul>
+
+  <h2 id="projects">Where Fenn is going</h2>
+  <p>We're making Fenn a cross-platform browser that feels at home on each system. To get there, we're splitting the code into three independent projects:</p>
+  <ul>
+    <li><strong>A native UI framework</strong> for building cross-platform apps with each system's own controls.</li>
+    <li><strong>A web engine component</strong> for showing web content inside native apps, using Gecko. It's being designed to work in any app, without Fenn.</li>
+    <li><strong>Fenn</strong>, the browser, which will be built on both.</li>
+  </ul>
+  <p>This work is at an early stage. Fenn still relies on a lot of code of its own, and neither the framework nor the engine component is available to other developers yet. The current preview runs on Windows. Early work on Linux has begun, but there's no version to try yet.</p>
 
   <h2 id="source">Source and licence</h2>
   <p>Fenn is built from Mozilla's Firefox source. Modified Mozilla files stay under the Mozilla Public License 2.0, and Fenn's own code uses the same licence. The source is on GitHub at <a href="https://github.com/fennbrowser/fenn">fennbrowser/fenn</a>.</p>
+  <p>Development is continuing privately while we split the code, so that repository is unlikely to get new commits for some time. We intend to publish all three projects once the transition is complete.</p>
 
   <h2 id="contact">Contact</h2>
   <p>Questions or feedback: <a href="mailto:contact@fennbrowser.com">contact@fennbrowser.com</a></p>
